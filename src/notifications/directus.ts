@@ -2387,7 +2387,7 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
   }
 
   const directParams = new URLSearchParams();
-  directParams.set("fields", "id,email_validation_id,email_validation_status");
+  directParams.set("fields", "id,user_email,email_validation_id,email_validation_status,routine_notifications_enabled");
   directParams.set("filter[email_validation_id][_eq]", validationId);
   directParams.set("limit", "500");
   addDirectusReadCacheBust(directParams);
@@ -2395,6 +2395,8 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
     `/items/${encodeURIComponent(config.notificationBrowserSubscriptionCollection)}?${directParams.toString()}`
   );
   const updatedTargetIds = new Set<string>();
+  const directTargetById = new Map((directTargets.data ?? []).map((target) => [target.id, target]));
+  const enabledEmails = new Set<string>();
   const eventTime = asString(event.occurredAt || event.occurred_at) || new Date().toISOString();
   for (const target of directTargets.data ?? []) {
     if (!target.id) {
@@ -2435,6 +2437,26 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
       continue;
     }
     const now = new Date().toISOString();
+    const target = directTargetById.get(subscription.target_record_id)
+      ?? await findBrowserSubscriptionById(subscription.target_record_id);
+    const email = normalizedIdentityPart(target?.user_email);
+    if (status === "validated" && target?.id && email) {
+      if (!enabledEmails.has(email)) {
+        await setCrmCommunicationPreference({
+          email,
+          communicationsOptOut: false,
+          subscriptionId: target.id
+        });
+        enabledEmails.add(email);
+      }
+      await patchBrowserSubscription(target.id, {
+        email_validation_status: status,
+        email_validation_checked_at: eventTime,
+        email_validation_error: null,
+        routine_notifications_enabled: true
+      });
+      updatedTargetIds.add(target.id);
+    }
     if (!updatedTargetIds.has(subscription.target_record_id)) {
       await patchBrowserSubscription(subscription.target_record_id, {
         email_validation_status: status,
@@ -2456,6 +2478,31 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
     updated = updatedTargetIds.size;
   }
   return Math.max(updated, updatedTargetIds.size);
+}
+
+async function cancelEmailValidationSubscriptions(browserSubscriptionId: string): Promise<void> {
+  const params = new URLSearchParams();
+  params.set("fields", "id,status");
+  params.set("filter[target_collection][_eq]", config.notificationBrowserSubscriptionCollection);
+  params.set("filter[target_record_id][_eq]", browserSubscriptionId);
+  params.set("filter[status][_eq]", "active");
+  params.set("limit", "100");
+  addDirectusReadCacheBust(params);
+  const response = await directusJson<DirectusListResponse<EmailValidationSubscriptionRecord>>(
+    `/items/${EMAIL_VALIDATION_SUBSCRIPTION_COLLECTION}?${params.toString()}`
+  );
+  const now = new Date().toISOString();
+  for (const subscription of response.data ?? []) {
+    await directusJson<unknown>(`/items/${EMAIL_VALIDATION_SUBSCRIPTION_COLLECTION}/${encodeURIComponent(subscription.id)}`, {
+      method: "PATCH",
+      body: {
+        status: "cancelled",
+        processed_at: now,
+        error_message: null,
+        date_updated: now
+      }
+    });
+  }
 }
 
 export async function updateBrowserPushSubscriptionCommunicationPreference(
@@ -2496,6 +2543,11 @@ export async function updateBrowserPushSubscriptionCommunicationPreference(
     );
     targets = (response.data ?? []).filter((candidate) => normalizedIdentityPart(candidate.user_email) === email);
     if (!targets.some((candidate) => candidate.id === existing.id)) targets.push(existing);
+  }
+  if (!enabled) {
+    for (const target of targets) {
+      await cancelEmailValidationSubscriptions(target.id);
+    }
   }
   const now = new Date().toISOString();
   let patched: BrowserPushSubscriptionRecord | null = null;
