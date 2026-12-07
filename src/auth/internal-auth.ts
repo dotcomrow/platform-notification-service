@@ -44,6 +44,13 @@ function allowsNotificationIntakeTrustedTokens(req: Request): boolean {
     && (req.path === "/internal/notifications" || req.path === "/internal/canaries/notifications");
 }
 
+export function allowsNotificationTemplatePreviewTrustedDirectusTokens(
+  req: Pick<Request, "method" | "path">
+): boolean {
+  return req.method.toUpperCase() === "POST"
+    && req.path === "/internal/templates/preview";
+}
+
 async function trustedVaultClientTokens(
   clientKeys: string[],
   vaultPrefix: string,
@@ -135,6 +142,11 @@ async function acceptedTokens(req: Request): Promise<string[]> {
     for (const token of await notificationIntakeTrustedTokens()) {
       tokens.add(token);
     }
+  }
+  if (
+    allowsNotificationIntakeTrustedTokens(req)
+    || allowsNotificationTemplatePreviewTrustedDirectusTokens(req)
+  ) {
     for (const token of await notificationIntakeTrustedDirectusTokens()) {
       tokens.add(token);
     }
