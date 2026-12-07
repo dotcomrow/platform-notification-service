@@ -1147,6 +1147,10 @@ const SCHEDULED_NOTIFICATION_FIELDS = [
   "queued_at", "dispatch_lease_id", "dispatch_lease_until", "dispatch_attempts"
 ].join(",");
 
+export function directusBulkUpdateBody(patch: JsonRecord): { data: JsonRecord } {
+  return { data: patch };
+}
+
 export async function listDueScheduledNotificationRequests(limit: number): Promise<NotificationRequestRecord[]> {
   const params = new URLSearchParams();
   params.set("fields", SCHEDULED_NOTIFICATION_FIELDS);
@@ -1171,12 +1175,12 @@ export async function recoverExpiredScheduledNotificationClaims(): Promise<numbe
     `/items/${encodeURIComponent(config.notificationRequestCollection)}?${params.toString()}`,
     {
       method: "PATCH",
-      body: {
+      body: directusBulkUpdateBody({
         status: "scheduled",
         dispatch_lease_id: null,
         dispatch_lease_until: null,
         last_message: "Expired scheduler claim was released for retry."
-      }
+      })
     }
   );
   return response.data?.length ?? 0;
@@ -1197,14 +1201,14 @@ export async function claimScheduledNotificationRequest(
     `/items/${encodeURIComponent(config.notificationRequestCollection)}?${params.toString()}`,
     {
       method: "PATCH",
-      body: {
+      body: directusBulkUpdateBody({
         status: "dispatching",
         dispatch_lease_id: leaseId,
         dispatch_lease_until: new Date(Date.now() + leaseSeconds * 1000).toISOString(),
         dispatch_attempts: Math.max(0, currentAttempts) + 1,
         last_message: "Scheduled notification was claimed for queue publication.",
         error_message: null
-      }
+      })
     }
   );
   const claimed = response.data?.[0] ?? null;
