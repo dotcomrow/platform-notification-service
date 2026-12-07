@@ -247,6 +247,12 @@ configurable through environment variables.
 - `body_template`
 - `text_template`
 - `html_template`
+- `preheader_template`
+- `editor_document_json`
+- `message_class`
+- `template_version`
+- `theme_id`
+- `published_at`
 - `data_template_json`
 - `options_template_json`
 - `assets_json`
@@ -267,6 +273,18 @@ configurable through environment variables.
 - `content`
 - `metadata_json`
 - `sort`
+
+The template preview endpoint compiles the same structured document used for
+delivery into email-safe HTML, plain text, browser-push copy, and SMS copy. It
+also reports accessibility, unsafe-link, unsubscribe, and SMS-segment warnings.
+Raw legacy template fields remain supported for compatibility.
+
+Requests with a future `scheduled_for` value are stored with `scheduled` status
+and are claimed by a lease-based dispatcher only after that time. Failed queue
+publication is retained as a failed request instead of being silently retried.
+The campaign, sender-profile, theme, template-revision, and campaign-run
+collections are configuration and durable history; campaign audience expansion
+is intentionally not performed by this service yet.
 
 Future collection set:
 
@@ -307,6 +325,11 @@ Important environment variables:
 - `NOTIFICATION_BROWSER_SUBSCRIPTION_COLLECTION`
 - `NOTIFICATION_TEMPLATE_COLLECTION`
 - `NOTIFICATION_TEMPLATE_ASSET_COLLECTION`
+- `NOTIFICATION_SCHEDULER_ENABLED`
+- `NOTIFICATION_SCHEDULER_INTERVAL_MS`
+- `NOTIFICATION_SCHEDULER_STARTUP_DELAY_MS`
+- `NOTIFICATION_SCHEDULER_LIMIT`
+- `NOTIFICATION_SCHEDULER_LEASE_SECONDS`
 
 No provider tokens or credentials should be committed to this repo. Runtime
 credentials are resolved from Vault.

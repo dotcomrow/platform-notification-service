@@ -2,7 +2,7 @@ import { JsonRecord } from "../lib/json.js";
 
 export type NotificationSeverity = "debug" | "info" | "success" | "warning" | "error" | "critical";
 export type NotificationPriority = "low" | "normal" | "high" | "urgent";
-export type NotificationStatus = "queued" | "processing" | "sent" | "partially_sent" | "failed" | "canceled";
+export type NotificationStatus = "scheduled" | "dispatching" | "queued" | "processing" | "sent" | "partially_sent" | "failed" | "canceled";
 export type NotificationChannel = "in_app" | "browser_push" | "mobile_push" | "email" | "sms" | "voice" | "webhook";
 
 export type NotificationRecipientHint = {
@@ -74,6 +74,10 @@ export type NotificationTemplateRecord = {
   body_template?: string | null;
   text_template?: string | null;
   html_template?: string | null;
+  preheader_template?: string | null;
+  editor_document_json?: JsonRecord | null;
+  message_class?: string | null;
+  template_version?: number | null;
   data_template_json?: JsonRecord | null;
   options_template_json?: JsonRecord | null;
   assets_json?: unknown[] | JsonRecord | null;
@@ -87,6 +91,7 @@ export type RenderedNotificationMessage = {
   notification_key?: string;
   template_key?: string;
   template_id?: string;
+  template_version?: number;
   locale?: string;
   subject?: string;
   title?: string;
@@ -152,6 +157,7 @@ export type NotificationRequestRecord = {
   context_json?: NotificationContext | null;
   metadata_json?: JsonRecord | null;
   result_json?: JsonRecord | null;
+  dedupe_key?: string | null;
   queue_topic?: string | null;
   scheduled_for?: string | null;
   expires_at?: string | null;
@@ -161,6 +167,23 @@ export type NotificationRequestRecord = {
   finished_at?: string | null;
   last_message?: string | null;
   error_message?: string | null;
+  dispatch_lease_id?: string | null;
+  dispatch_lease_until?: string | null;
+  dispatch_attempts?: number | null;
+};
+
+export type NotificationTemplatePreviewInput = {
+  channel: "email" | "browser_push" | "sms";
+  subject_template?: string;
+  title_template?: string;
+  body_template?: string;
+  text_template?: string;
+  html_template?: string;
+  preheader_template?: string;
+  message_class?: "transactional" | "operational" | "marketing";
+  editor_document_json?: JsonRecord;
+  sample_parameters_json?: JsonRecord;
+  parameters?: JsonRecord;
 };
 
 export type NotificationRequestReconcileInput = {

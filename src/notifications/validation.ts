@@ -13,7 +13,8 @@ import {
   BrowserPushSubscriptionStatsInput,
   NotificationDeliveryAttemptInput,
   NotificationRequestReconcileInput,
-  NotificationRequestInput
+  NotificationRequestInput,
+  NotificationTemplatePreviewInput
 } from "./types.js";
 
 const channelSchema = z.enum(["in_app", "browser_push", "mobile_push", "email", "sms", "voice", "webhook"]);
@@ -92,7 +93,21 @@ const notificationRequestSchema = z.object({
   expires_at: z.string().datetime({ offset: true }).optional()
 }).passthrough();
 
-const statusSchema = z.enum(["queued", "processing", "sent", "partially_sent", "failed", "canceled"]);
+const statusSchema = z.enum(["scheduled", "dispatching", "queued", "processing", "sent", "partially_sent", "failed", "canceled"]);
+
+const notificationTemplatePreviewSchema = z.object({
+  channel: z.enum(["email", "browser_push", "sms"]).default("email"),
+  subject_template: z.string().max(1000).optional(),
+  title_template: z.string().max(1000).optional(),
+  body_template: z.string().max(100_000).optional(),
+  text_template: z.string().max(100_000).optional(),
+  html_template: z.string().max(500_000).optional(),
+  preheader_template: z.string().max(1000).optional(),
+  message_class: z.enum(["transactional", "operational", "marketing"]).default("transactional"),
+  editor_document_json: jsonRecordSchema.optional(),
+  sample_parameters_json: jsonRecordSchema.optional(),
+  parameters: jsonRecordSchema.optional()
+}).strict();
 
 export const notificationStatusPatchSchema = z.object({
   status: statusSchema,
@@ -296,6 +311,10 @@ function unwrapInput(body: unknown): JsonRecord {
 
 export function parseNotificationRequest(body: unknown): NotificationRequestInput {
   return notificationRequestSchema.parse(unwrapInput(body)) as NotificationRequestInput;
+}
+
+export function parseNotificationTemplatePreview(body: unknown): NotificationTemplatePreviewInput {
+  return notificationTemplatePreviewSchema.parse(unwrapInput(body)) as NotificationTemplatePreviewInput;
 }
 
 export function parseNotificationStatusPatch(body: unknown): z.infer<typeof notificationStatusPatchSchema> {
