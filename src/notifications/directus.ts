@@ -1147,8 +1147,17 @@ const SCHEDULED_NOTIFICATION_FIELDS = [
   "queued_at", "dispatch_lease_id", "dispatch_lease_until", "dispatch_attempts"
 ].join(",");
 
-export function directusBulkUpdateBody(patch: JsonRecord): { data: JsonRecord } {
-  return { data: patch };
+type DirectusBulkUpdateQuery = {
+  filter: JsonRecord;
+  fields?: string[];
+  limit?: number;
+};
+
+export function directusBulkUpdateBody(
+  patch: JsonRecord,
+  query: DirectusBulkUpdateQuery
+): { data: JsonRecord; query: DirectusBulkUpdateQuery } {
+  return { data: patch, query };
 }
 
 export async function listDueScheduledNotificationRequests(limit: number): Promise<NotificationRequestRecord[]> {
@@ -1166,13 +1175,8 @@ export async function listDueScheduledNotificationRequests(limit: number): Promi
 }
 
 export async function recoverExpiredScheduledNotificationClaims(): Promise<number> {
-  const params = new URLSearchParams();
-  params.set("filter[status][_eq]", "dispatching");
-  params.set("filter[dispatch_lease_until][_lt]", new Date().toISOString());
-  params.set("fields", "id");
-  params.set("limit", String(config.notificationSchedulerLimit));
   const response = await directusJson<DirectusListResponse<NotificationRequestRecord>>(
-    `/items/${encodeURIComponent(config.notificationRequestCollection)}?${params.toString()}`,
+    `/items/${encodeURIComponent(config.notificationRequestCollection)}`,
     {
       method: "PATCH",
       body: directusBulkUpdateBody({
@@ -1180,6 +1184,13 @@ export async function recoverExpiredScheduledNotificationClaims(): Promise<numbe
         dispatch_lease_id: null,
         dispatch_lease_until: null,
         last_message: "Expired scheduler claim was released for retry."
+      }, {
+        filter: {
+          status: { _eq: "dispatching" },
+          dispatch_lease_until: { _lt: new Date().toISOString() }
+        },
+        fields: ["id"],
+        limit: config.notificationSchedulerLimit
       })
     }
   );
@@ -1192,13 +1203,8 @@ export async function claimScheduledNotificationRequest(
   leaseSeconds: number,
   currentAttempts: number
 ): Promise<NotificationRequestRecord | null> {
-  const params = new URLSearchParams();
-  params.set("filter[id][_eq]", id);
-  params.set("filter[status][_eq]", "scheduled");
-  params.set("fields", SCHEDULED_NOTIFICATION_FIELDS);
-  params.set("limit", "1");
   const response = await directusJson<DirectusListResponse<NotificationRequestRecord>>(
-    `/items/${encodeURIComponent(config.notificationRequestCollection)}?${params.toString()}`,
+    `/items/${encodeURIComponent(config.notificationRequestCollection)}`,
     {
       method: "PATCH",
       body: directusBulkUpdateBody({
@@ -1208,6 +1214,13 @@ export async function claimScheduledNotificationRequest(
         dispatch_attempts: Math.max(0, currentAttempts) + 1,
         last_message: "Scheduled notification was claimed for queue publication.",
         error_message: null
+      }, {
+        filter: {
+          id: { _eq: id },
+          status: { _eq: "scheduled" }
+        },
+        fields: SCHEDULED_NOTIFICATION_FIELDS.split(","),
+        limit: 1
       })
     }
   );
