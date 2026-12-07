@@ -539,17 +539,23 @@ async function dispatchDueNotifications(trigger: string): Promise<{ scanned: num
   }
 }
 
+function runScheduledNotificationDispatcher(trigger: "startup" | "interval"): void {
+  void dispatchDueNotifications(trigger).catch(() => {
+    console.error(`[platform-notification-service] scheduled dispatch trigger=${trigger} failed; retrying on the next interval.`);
+  });
+}
+
 function scheduleNotificationDispatcher(): void {
   if (!config.notificationSchedulerEnabled) {
     console.log("[platform-notification-service] scheduled notification dispatcher is disabled.");
     return;
   }
   const startupTimer = setTimeout(() => {
-    void dispatchDueNotifications("startup");
+    runScheduledNotificationDispatcher("startup");
   }, config.notificationSchedulerStartupDelayMs);
   startupTimer.unref?.();
   const intervalTimer = setInterval(() => {
-    void dispatchDueNotifications("interval");
+    runScheduledNotificationDispatcher("interval");
   }, config.notificationSchedulerIntervalMs);
   intervalTimer.unref?.();
 }
