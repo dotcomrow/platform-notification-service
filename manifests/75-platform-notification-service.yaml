@@ -415,6 +415,16 @@ spec:
               value: "15"
             - name: NOTIFICATION_REQUEST_RECONCILE_LIMIT
               value: "500"
+            - name: NOTIFICATION_SCHEDULER_ENABLED
+              value: "true"
+            - name: NOTIFICATION_SCHEDULER_INTERVAL_MS
+              value: "30000"
+            - name: NOTIFICATION_SCHEDULER_STARTUP_DELAY_MS
+              value: "15000"
+            - name: NOTIFICATION_SCHEDULER_LIMIT
+              value: "100"
+            - name: NOTIFICATION_SCHEDULER_LEASE_SECONDS
+              value: "120"
             - name: DIRECTUS_BASE_URL
               value: "http://directus-service.directus.svc.cluster.local:8055"
             - name: CRM_API_URL

@@ -27,8 +27,12 @@ import {
   getBrowserPushSubscriptionStats,
   getBrowserPushSubscription,
   getNotificationRequest,
+  claimScheduledNotificationRequest,
+  listDueScheduledNotificationRequests,
+  recoverExpiredScheduledNotificationClaims,
   markRequestQueueFailed,
   markRequestQueued,
+  markScheduledRequestDispatchFailed,
   patchBrowserPushSubscriptionLifecycle,
   patchNotificationStatus,
   reconcileNotificationRequests,
@@ -36,7 +40,8 @@ import {
   searchBrowserPushSubscriptions,
   setBrowserPushSubscriptionRouting,
   setPreferredBrowserPushSubscription,
-  upsertBrowserPushSubscription
+  upsertBrowserPushSubscription,
+  previewNotificationTemplate
 } from "./notifications/directus.js";
 import {
   parseBrowserSubscriptionCleanup,
@@ -51,9 +56,11 @@ import {
   parseDeliveryAttempt,
   parseNotificationRequestReconcile,
   parseNotificationRequest,
+  parseNotificationTemplatePreview,
   parseNotificationStatusPatch
 } from "./notifications/validation.js";
 import {
+  NotificationContext,
   NotificationChannel,
   NotificationDeliveryAttemptRecord,
   NotificationRecipientHint,
@@ -192,6 +199,66 @@ function duplicateQueueResult(existing: Awaited<ReturnType<typeof findRequestByI
   };
 }
 
+function notificationEventPayload(
+  requestRecord: NotificationRequestRecord,
+  input: NotificationRequestInput,
+  context: NotificationContext
+): JsonRecord {
+  const message = asRecord(input.message) ?? {};
+  return {
+    schema_version: 1,
+    notification_request_id: requestRecord.id,
+    event_key: input.event_key,
+    source: input.source,
+    severity: input.severity,
+    priority: input.priority,
+    organization_id: input.organization_id || null,
+    app_id: input.app_id || null,
+    actor_user_id: input.actor_user_id || null,
+    notification_key: input.notification_key || input.template_key || null,
+    template_key: input.template_key || input.notification_key || null,
+    locale: input.locale || null,
+    subject: typeof message.subject === "string" ? message.subject : input.subject || null,
+    body: typeof message.body === "string" ? message.body : input.body || null,
+    message: input.message ? redactJsonRecord(input.message as unknown as JsonRecord) : null,
+    channels: input.channels,
+    recipients: input.recipients,
+    parameters: redactJsonRecord(input.parameters),
+    data: redactJsonRecord(input.data),
+    metadata: redactJsonRecord(input.metadata),
+    context,
+    dedupe_key: input.dedupe_key || null,
+    idempotency_key: input.idempotency_key || null,
+    correlation_id: input.correlation_id,
+    scheduled_for: input.scheduled_for || null,
+    expires_at: input.expires_at || null,
+    requested_at: requestRecord.requested_at || new Date().toISOString()
+  };
+}
+
+async function publishNotificationRequest(
+  requestRecord: NotificationRequestRecord,
+  input: NotificationRequestInput,
+  context: NotificationContext
+): Promise<void> {
+  const eventPayload = notificationEventPayload(requestRecord, input, context);
+  const recipientCount = input.recipients.length;
+  const deliveryEventPayloads = recipientCount > 0
+    ? input.recipients.map((recipient, index) => ({
+        ...eventPayload,
+        channels: recipient.channels?.length ? recipient.channels : input.channels,
+        recipients: [recipient],
+        delivery_recipient_index: index,
+        delivery_recipient_count: recipientCount
+      }))
+    : [eventPayload];
+  await publishJsonBatch(
+    config.notificationRequestedTopic,
+    deliveryEventPayloads.map((payload) => ({ key: requestRecord.id, payload }))
+  );
+  await markRequestQueued(requestRecord.id);
+}
+
 async function queueNotificationInput(parsedInput: NotificationRequestInput): Promise<NotificationQueueResult> {
   if (parsedInput.idempotency_key) {
     const existing = await findRequestByIdempotencyKey(parsedInput.source, parsedInput.idempotency_key);
@@ -229,53 +296,17 @@ async function queueNotificationInput(parsedInput: NotificationRequestInput): Pr
     }
     throw error;
   }
-  const message = asRecord(input.message) ?? {};
-  const eventPayload = {
-    schema_version: 1,
-    notification_request_id: requestRecord.id,
-    event_key: input.event_key,
-    source: input.source,
-    severity: input.severity,
-    priority: input.priority,
-    organization_id: input.organization_id || null,
-    app_id: input.app_id || null,
-    actor_user_id: input.actor_user_id || null,
-    notification_key: input.notification_key || input.template_key || null,
-    template_key: input.template_key || input.notification_key || null,
-    locale: input.locale || null,
-    subject: typeof message.subject === "string" ? message.subject : input.subject || null,
-    body: typeof message.body === "string" ? message.body : input.body || null,
-    message: input.message ? redactJsonRecord(input.message as unknown as JsonRecord) : null,
-    channels: input.channels,
-    recipients: input.recipients,
-    parameters: redactJsonRecord(input.parameters),
-    data: redactJsonRecord(input.data),
-    metadata: redactJsonRecord(input.metadata),
-    context,
-    dedupe_key: input.dedupe_key || null,
-    idempotency_key: input.idempotency_key || null,
-    correlation_id: input.correlation_id,
-    scheduled_for: input.scheduled_for || null,
-    expires_at: input.expires_at || null,
-    requested_at: requestRecord.requested_at || new Date().toISOString()
-  };
+  if (requestRecord.status === "scheduled") {
+    return {
+      record_id: requestRecord.id,
+      duplicate: false,
+      status: "scheduled",
+      correlation_id: input.correlation_id
+    };
+  }
 
   try {
-    const recipientCount = input.recipients.length;
-    const deliveryEventPayloads = recipientCount > 0
-      ? input.recipients.map((recipient, index) => ({
-          ...eventPayload,
-          channels: recipient.channels?.length ? recipient.channels : input.channels,
-          recipients: [recipient],
-          delivery_recipient_index: index,
-          delivery_recipient_count: recipientCount
-        }))
-      : [eventPayload];
-    await publishJsonBatch(
-      config.notificationRequestedTopic,
-      deliveryEventPayloads.map((payload) => ({ key: requestRecord.id, payload }))
-    );
-    await markRequestQueued(requestRecord.id);
+    await publishNotificationRequest(requestRecord, input, context);
   } catch (error) {
     await markRequestQueueFailed(requestRecord.id, error);
     throw error;
@@ -427,6 +458,99 @@ function scheduleNotificationRequestReconcile(): void {
   const intervalTimer = setInterval(() => {
     void runNotificationRequestReconcile("interval");
   }, config.notificationRequestReconcileIntervalMs);
+  intervalTimer.unref?.();
+}
+
+function relationId(value: unknown): string | undefined {
+  const direct = asString(value);
+  if (direct) return direct;
+  const record = asRecord(value);
+  return asString(record?.id) || undefined;
+}
+
+function scheduledRecordInput(record: NotificationRequestRecord): NotificationRequestInput {
+  const severity = ["debug", "info", "success", "warning", "error", "critical"].includes(asString(record.severity))
+    ? asString(record.severity) as NotificationRequestInput["severity"]
+    : "info";
+  const priority = ["low", "normal", "high", "urgent"].includes(asString(record.priority))
+    ? asString(record.priority) as NotificationRequestInput["priority"]
+    : "normal";
+  return {
+    event_key: record.event_key,
+    source: record.source,
+    severity,
+    priority,
+    organization_id: relationId(record.organization_id),
+    app_id: relationId(record.app_id),
+    actor_user_id: asString(record.actor_user_id) || undefined,
+    notification_key: asString(record.notification_key) || undefined,
+    template_key: asString(record.template_key) || undefined,
+    locale: asString(record.locale) || undefined,
+    channels: record.requested_channels_json ?? [],
+    recipients: record.recipients_json ?? [],
+    parameters: asRecord(record.template_parameters_json) ?? {},
+    message: asRecord(record.rendered_message_json) as NotificationRequestInput["message"],
+    data: asRecord(record.data_json) ?? {},
+    metadata: asRecord(record.metadata_json) ?? {},
+    dedupe_key: asString(record.dedupe_key) || undefined,
+    idempotency_key: asString(record.idempotency_key) || undefined,
+    correlation_id: asString(record.correlation_id) || randomUUID(),
+    scheduled_for: asString(record.scheduled_for) || undefined,
+    expires_at: asString(record.expires_at) || undefined
+  };
+}
+
+let notificationSchedulerRunning = false;
+
+async function dispatchDueNotifications(trigger: string): Promise<{ scanned: number; claimed: number; queued: number; failed: number }> {
+  if (notificationSchedulerRunning) return { scanned: 0, claimed: 0, queued: 0, failed: 0 };
+  notificationSchedulerRunning = true;
+  const summary = { scanned: 0, claimed: 0, queued: 0, failed: 0 };
+  try {
+    const recovered = await recoverExpiredScheduledNotificationClaims();
+    const candidates = await listDueScheduledNotificationRequests(config.notificationSchedulerLimit);
+    summary.scanned = candidates.length;
+    for (const candidate of candidates) {
+      const leaseId = randomUUID();
+      const claimed = await claimScheduledNotificationRequest(
+        candidate.id,
+        leaseId,
+        config.notificationSchedulerLeaseSeconds,
+        Number(candidate.dispatch_attempts) || 0
+      );
+      if (!claimed) continue;
+      summary.claimed += 1;
+      try {
+        const input = scheduledRecordInput(claimed);
+        const context = (asRecord(claimed.context_json) ?? {}) as NotificationContext;
+        await publishNotificationRequest(claimed, input, context);
+        summary.queued += 1;
+      } catch (error) {
+        summary.failed += 1;
+        await markScheduledRequestDispatchFailed(claimed.id, error);
+      }
+    }
+    if (summary.scanned || trigger !== "interval") {
+      console.log(`[platform-notification-service] scheduled dispatch trigger=${trigger} recovered=${recovered} scanned=${summary.scanned} claimed=${summary.claimed} queued=${summary.queued} failed=${summary.failed}`);
+    }
+    return summary;
+  } finally {
+    notificationSchedulerRunning = false;
+  }
+}
+
+function scheduleNotificationDispatcher(): void {
+  if (!config.notificationSchedulerEnabled) {
+    console.log("[platform-notification-service] scheduled notification dispatcher is disabled.");
+    return;
+  }
+  const startupTimer = setTimeout(() => {
+    void dispatchDueNotifications("startup");
+  }, config.notificationSchedulerStartupDelayMs);
+  startupTimer.unref?.();
+  const intervalTimer = setInterval(() => {
+    void dispatchDueNotifications("interval");
+  }, config.notificationSchedulerIntervalMs);
   intervalTimer.unref?.();
 }
 
@@ -698,6 +822,26 @@ app.get("/openapi.json", (_req, res) => {
 app.post("/internal/notifications", async (req, res, next) => {
   try {
     await queueNotification(req, res);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/internal/templates/preview", async (req, res, next) => {
+  try {
+    await enforceInternalAuth(req);
+    const input = parseNotificationTemplatePreview(req.body);
+    res.status(200).json({ ok: true, preview: previewNotificationTemplate(input) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/internal/notifications/dispatch-due", async (req, res, next) => {
+  try {
+    await enforceInternalAuth(req);
+    const summary = await dispatchDueNotifications("manual");
+    res.status(200).json({ ok: true, ...summary });
   } catch (error) {
     next(error);
   }
@@ -1004,4 +1148,5 @@ app.listen(config.port, () => {
   console.log(`[platform-notification-service] listening on :${config.port} topic=${config.notificationRequestedTopic}`);
   scheduleBrowserSubscriptionCleanup();
   scheduleNotificationRequestReconcile();
+  scheduleNotificationDispatcher();
 });

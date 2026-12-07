@@ -24,6 +24,7 @@ import {
   NotificationRequestReconcileSummary,
   NotificationRequestRecord,
   NotificationStatus,
+  NotificationTemplatePreviewInput,
   NotificationTemplateRecord,
   RenderedNotificationMessage,
   BrowserPushSubscriptionBrowseInput,
@@ -44,6 +45,7 @@ import {
   PlatformOrganization
 } from "./types.js";
 import { browserSubscriptionLifecycleMetadata } from "./browser-subscription-lifecycle.js";
+import { normalizeCommunicationDocument, renderCommunicationDocument } from "./template-renderer.js";
 
 type DirectusListMeta = {
   filter_count?: number | string;
@@ -334,6 +336,10 @@ async function getNotificationTemplate(
     "body_template",
     "text_template",
     "html_template",
+    "preheader_template",
+    "editor_document_json",
+    "message_class",
+    "template_version",
     "data_template_json",
     "options_template_json",
     "assets_json",
@@ -520,11 +526,29 @@ async function renderNotificationMessage(
     throw Object.assign(new Error(`Notification template ${notificationKey} was not found or is not active.`), { status: 404 });
   }
 
-  const subject = renderTemplateString(template.subject_template, parameters);
-  const title = renderTemplateString(template.title_template, parameters) || subject;
-  const body = renderTemplateString(template.body_template, parameters);
-  const text = renderTemplateString(template.text_template, parameters) || body;
-  const html = renderTemplateString(template.html_template, parameters);
+  const document = normalizeCommunicationDocument(template.editor_document_json);
+  const documentChannel = input.channels.includes("email")
+    ? "email"
+    : input.channels.includes("sms")
+      ? "sms"
+      : "browser_push";
+  const documentPreview = document
+    ? renderCommunicationDocument({
+        channel: documentChannel,
+        document,
+        parameters,
+        subject: template.subject_template ?? undefined,
+        title: template.title_template ?? undefined,
+        messageClass: ["transactional", "operational", "marketing"].includes(asString(template.message_class))
+          ? asString(template.message_class) as "transactional" | "operational" | "marketing"
+          : "transactional"
+      })
+    : null;
+  const subject = documentPreview?.subject || renderTemplateString(template.subject_template, parameters);
+  const title = documentPreview?.title || renderTemplateString(template.title_template, parameters) || subject;
+  const body = documentPreview?.text || renderTemplateString(template.body_template, parameters);
+  const text = documentPreview?.text || renderTemplateString(template.text_template, parameters) || body;
+  const html = documentPreview?.html || renderTemplateString(template.html_template, parameters);
   const templateData = asRecord(renderTemplateJson(template.data_template_json ?? {}, parameters)) ?? {};
   const templateOptions = asRecord(renderTemplateJson(template.options_template_json ?? {}, parameters)) ?? {};
   const data = {
@@ -562,6 +586,7 @@ async function renderNotificationMessage(
       notification_key: notificationKey,
       template_key: input.template_key || notificationKey,
       template_id: template.id,
+      template_version: Math.max(1, Number(template.template_version) || 1),
       locale: asString(template.locale) || input.locale,
       subject,
       title,
@@ -574,6 +599,49 @@ async function renderNotificationMessage(
       assets: template.assets_json ?? null,
       stylesheets: template.stylesheets_json ?? null
     }
+  };
+}
+
+export function previewNotificationTemplate(input: NotificationTemplatePreviewInput): JsonRecord {
+  const parameters = {
+    ...(asRecord(input.sample_parameters_json) ?? {}),
+    ...(asRecord(input.parameters) ?? {})
+  };
+  const document = normalizeCommunicationDocument(input.editor_document_json);
+  if (document) {
+    return renderCommunicationDocument({
+      channel: input.channel,
+      document,
+      parameters,
+      subject: input.subject_template,
+      title: input.title_template,
+      messageClass: input.message_class
+    }) as unknown as JsonRecord;
+  }
+
+  const subject = renderTemplateString(input.subject_template, parameters);
+  const title = renderTemplateString(input.title_template, parameters) || subject;
+  const body = renderTemplateString(input.body_template, parameters);
+  const text = renderTemplateString(input.text_template, parameters) || body;
+  const html = input.channel === "email" ? renderTemplateString(input.html_template, parameters) : "";
+  const smsSegmentCount = input.channel === "sms"
+    ? text.length <= 160
+      ? text ? 1 : 0
+      : Math.ceil(text.length / 153)
+    : 0;
+  return {
+    channel: input.channel,
+    subject,
+    title,
+    body,
+    text,
+    html,
+    character_count: text.length,
+    sms_segment_count: smsSegmentCount,
+    warnings: [
+      ...(input.channel === "email" && !subject ? ["Email subject is empty."] : []),
+      ...(!text && !html ? ["Template content is empty."] : [])
+    ]
   };
 }
 
@@ -918,6 +986,8 @@ export async function createNotificationRequest(
   context: NotificationContext
 ): Promise<NotificationRequestRecord> {
   const now = new Date().toISOString();
+  const scheduledForMs = timestampMillis(input.scheduled_for);
+  const scheduled = scheduledForMs !== null && scheduledForMs > Date.now();
   const response = await directusJson<DirectusItemResponse<NotificationRequestRecord>>(
     `/items/${encodeURIComponent(config.notificationRequestCollection)}`,
     {
@@ -928,7 +998,7 @@ export async function createNotificationRequest(
         source: input.source,
         severity: input.severity,
         priority: input.priority,
-        status: "queued",
+        status: scheduled ? "scheduled" : "queued",
         organization_id: input.organization_id || null,
         app_id: input.app_id || null,
         actor_user_id: input.actor_user_id || null,
@@ -952,7 +1022,9 @@ export async function createNotificationRequest(
         requested_at: now,
         queued_at: null,
         queue_topic: config.notificationRequestedTopic,
-        last_message: "Notification request accepted.",
+        last_message: scheduled
+          ? "Notification request accepted and is waiting for its scheduled delivery time."
+          : "Notification request accepted.",
         error_message: null
       }
     }
@@ -995,7 +1067,10 @@ export async function getNotificationRequest(id: string): Promise<NotificationRe
     "started_at",
     "finished_at",
     "last_message",
-    "error_message"
+    "error_message",
+    "dispatch_lease_id",
+    "dispatch_lease_until",
+    "dispatch_attempts"
   ].join(",");
   const response = await directusJson<DirectusItemResponse<NotificationRequestRecord>>(
     `/items/${encodeURIComponent(config.notificationRequestCollection)}/${encodeURIComponent(id)}${queryString({ fields })}`
@@ -1055,9 +1130,96 @@ export async function markRequestQueued(id: string): Promise<void> {
   await updateNotificationRequest(id, {
     status: "queued",
     queued_at: new Date().toISOString(),
+    dispatch_lease_id: null,
+    dispatch_lease_until: null,
     last_message: "Notification request was published to the communication queue.",
     queue_topic: config.notificationRequestedTopic,
     error_message: null
+  });
+}
+
+const SCHEDULED_NOTIFICATION_FIELDS = [
+  "id", "event_key", "source", "severity", "priority", "status", "correlation_id",
+  "idempotency_key", "organization_id", "app_id", "actor_user_id", "notification_key",
+  "template_key", "locale", "requested_channels_json", "recipients_json",
+  "template_parameters_json", "rendered_message_json", "data_json", "context_json",
+  "metadata_json", "dedupe_key", "scheduled_for", "expires_at", "requested_at",
+  "queued_at", "dispatch_lease_id", "dispatch_lease_until", "dispatch_attempts"
+].join(",");
+
+export async function listDueScheduledNotificationRequests(limit: number): Promise<NotificationRequestRecord[]> {
+  const params = new URLSearchParams();
+  params.set("fields", SCHEDULED_NOTIFICATION_FIELDS);
+  params.set("filter[status][_eq]", "scheduled");
+  params.set("filter[scheduled_for][_lte]", new Date().toISOString());
+  params.set("sort", "scheduled_for,requested_at");
+  params.set("limit", String(Math.max(1, Math.min(1000, limit))));
+  addDirectusReadCacheBust(params);
+  const response = await directusJson<DirectusListResponse<NotificationRequestRecord>>(
+    `/items/${encodeURIComponent(config.notificationRequestCollection)}?${params.toString()}`
+  );
+  return response.data ?? [];
+}
+
+export async function recoverExpiredScheduledNotificationClaims(): Promise<number> {
+  const params = new URLSearchParams();
+  params.set("filter[status][_eq]", "dispatching");
+  params.set("filter[dispatch_lease_until][_lt]", new Date().toISOString());
+  params.set("fields", "id");
+  params.set("limit", String(config.notificationSchedulerLimit));
+  const response = await directusJson<DirectusListResponse<NotificationRequestRecord>>(
+    `/items/${encodeURIComponent(config.notificationRequestCollection)}?${params.toString()}`,
+    {
+      method: "PATCH",
+      body: {
+        status: "scheduled",
+        dispatch_lease_id: null,
+        dispatch_lease_until: null,
+        last_message: "Expired scheduler claim was released for retry."
+      }
+    }
+  );
+  return response.data?.length ?? 0;
+}
+
+export async function claimScheduledNotificationRequest(
+  id: string,
+  leaseId: string,
+  leaseSeconds: number,
+  currentAttempts: number
+): Promise<NotificationRequestRecord | null> {
+  const params = new URLSearchParams();
+  params.set("filter[id][_eq]", id);
+  params.set("filter[status][_eq]", "scheduled");
+  params.set("fields", SCHEDULED_NOTIFICATION_FIELDS);
+  params.set("limit", "1");
+  const response = await directusJson<DirectusListResponse<NotificationRequestRecord>>(
+    `/items/${encodeURIComponent(config.notificationRequestCollection)}?${params.toString()}`,
+    {
+      method: "PATCH",
+      body: {
+        status: "dispatching",
+        dispatch_lease_id: leaseId,
+        dispatch_lease_until: new Date(Date.now() + leaseSeconds * 1000).toISOString(),
+        dispatch_attempts: Math.max(0, currentAttempts) + 1,
+        last_message: "Scheduled notification was claimed for queue publication.",
+        error_message: null
+      }
+    }
+  );
+  const claimed = response.data?.[0] ?? null;
+  return claimed?.dispatch_lease_id === leaseId ? claimed : null;
+}
+
+export async function markScheduledRequestDispatchFailed(id: string, error: unknown): Promise<void> {
+  const message = error instanceof Error ? error.message : "Failed to publish scheduled notification request.";
+  await updateNotificationRequest(id, {
+    status: "failed",
+    dispatch_lease_id: null,
+    dispatch_lease_until: null,
+    finished_at: new Date().toISOString(),
+    last_message: "Scheduled notification could not be published to the communication queue.",
+    error_message: truncate(message, 4000)
   });
 }
 
