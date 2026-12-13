@@ -372,9 +372,13 @@ spec:
           imagePullPolicy: Always
           ports:
             - containerPort: 8080
+            - name: billing-preview
+              containerPort: 8082
           env:
             - name: PORT
               value: "8080"
+            - name: SIGNAL_PREVIEW_ONBOARDING_ENABLED
+              value: "true"
             - name: AUTH_REQUIRED
               value: "true"
             - name: INTERNAL_TOKEN_VAULT_PATH
