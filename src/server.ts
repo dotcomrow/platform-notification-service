@@ -11,6 +11,7 @@ import { kafkaConsumerReady, kafkaReady, publishJsonBatch, runJsonConsumer } fro
 import { asBoolean, asRecord, asString, JsonRecord, redactJsonRecord, truncate } from "./lib/json.js";
 import { vaultValue } from "./lib/vault.js";
 import { openApiSpec } from "./openapi.js";
+import { signalPreviewOnboardingInput } from "./notifications/signal-preview-onboarding.js";
 import {
   cleanupBrowserPushSubscriptions,
   applyEmailValidationEvent,
@@ -1156,3 +1157,36 @@ app.listen(config.port, () => {
   scheduleNotificationRequestReconcile();
   scheduleNotificationDispatcher();
 });
+
+if (config.signalPreviewOnboardingEnabled) {
+  // This listener is reached only through the Linkerd policy for Billing preview.
+  const onboarding = express();
+  onboarding.use(express.json({ limit: "2kb" }));
+  onboarding.post("/v1/signal/preview/onboarding", async (req, res) => {
+    const input = signalPreviewOnboardingInput(req.body);
+    if (!config.notificationSchedulerEnabled) {
+      res.status(503).json({ ok: false });
+      return;
+    }
+    const result = await queueNotificationInput(input);
+    if (result.record_id && ["failed", "canceled", "partially_sent"].includes(result.status)) {
+      res.status(409).json({ ok: false });
+      return;
+    }
+    if (!result.record_id) {
+      res.status(503).json({ ok: false });
+      return;
+    }
+    res.status(result.duplicate ? 200 : 202).json(
+      notificationQueuedPayload(result.record_id, result.duplicate, result.status, result.correlation_id)
+    );
+  });
+  onboarding.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status = error instanceof ZodError ? 422
+      : [400, 413, 415].includes(Number((error as { status?: number })?.status))
+        ? Number((error as { status?: number }).status) : 503;
+    if (status === 503) console.error("[platform-notification-service] Signal preview onboarding intake unavailable.");
+    res.status(status).json({ ok: false });
+  });
+  onboarding.listen(8082);
+}

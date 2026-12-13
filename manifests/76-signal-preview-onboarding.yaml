@@ -1,0 +1,49 @@
+apiVersion: policy.linkerd.io/v1beta3
+kind: Server
+metadata:
+  name: platform-notification-billing-preview
+  namespace: directus
+spec:
+  podSelector:
+    matchLabels:
+      app: platform-notification-service
+  port: billing-preview
+  proxyProtocol: HTTP/1
+  accessPolicy: deny
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: platform-notification-billing-preview
+  namespace: directus
+spec:
+  identities:
+    - platform-billing-preview.billing-preview.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: platform-notification-billing-preview
+  namespace: directus
+spec:
+  targetRef:
+    group: policy.linkerd.io
+    kind: Server
+    name: platform-notification-billing-preview
+  requiredAuthenticationRefs:
+    - group: policy.linkerd.io
+      kind: MeshTLSAuthentication
+      name: platform-notification-billing-preview
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-notification-billing-preview
+  namespace: directus
+spec:
+  selector:
+    app: platform-notification-service
+  ports:
+    - name: billing-preview
+      port: 8082
+      targetPort: billing-preview
