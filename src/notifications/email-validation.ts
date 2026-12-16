@@ -20,10 +20,31 @@ function normalizeStatus(value: unknown): EmailValidationStatus {
   return status === "failed" || status === "expired" ? status : "pending";
 }
 
+export function crmSignupReleaseChannel(
+  value: unknown, app: { preview_url?: string | null; production_url?: string | null } | null
+): "preview" | "production" | undefined {
+  const origin = (url: unknown) => {
+    if (typeof url !== "string") return undefined;
+    try {
+      const parsed = new URL(url);
+      return ["http:", "https:"].includes(parsed.protocol) ? parsed.origin : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const requested = origin(value);
+  if (!requested || !app) return undefined;
+  const preview = requested === origin(app.preview_url);
+  const production = requested === origin(app.production_url);
+  if (preview === production) return undefined;
+  return preview ? "preview" : "production";
+}
+
 export async function requestEmailValidation(input: {
   subscriptionId: string;
   subjectId?: string | null;
   email: string;
+  releaseChannel?: "preview" | "production";
   attemptKey?: string | null;
 }): Promise<EmailValidationResult> {
   const normalizedEmail = input.email.trim().toLowerCase();
@@ -36,6 +57,7 @@ export async function requestEmailValidation(input: {
     },
     body: {
       purpose: config.crmEmailValidationPurpose,
+      ...(input.releaseChannel ? { release_channel: input.releaseChannel } : {}),
       subject_id: input.subjectId || `email:${normalizedEmail}`,
       properties: {
         email: normalizedEmail,
