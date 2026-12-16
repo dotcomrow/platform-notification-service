@@ -12,6 +12,7 @@ import { kafkaConsumerReady, kafkaReady, publishJsonBatch, runJsonConsumer } fro
 import { asBoolean, asRecord, asString, JsonRecord, redactJsonRecord, truncate } from "./lib/json.js";
 import { vaultValue } from "./lib/vault.js";
 import { openApiSpec } from "./openapi.js";
+import { crmVerificationEmailInput, crmVerificationRequested } from "./notifications/crm-verification-email.js";
 import { signalPreviewEmailInput, signalPreviewEmailPaths } from "./notifications/signal-preview-email.js";
 import {
   cleanupBrowserPushSubscriptions,
@@ -130,6 +131,15 @@ async function runEmailValidationEventListener(): Promise<void> {
         config.crmEmailValidationEventTopic,
         config.crmEmailValidationConsumerGroup,
         async (event) => {
+          if (event.type === crmVerificationRequested) {
+            const input = crmVerificationEmailInput(event);
+            try {
+              if (input) await queueNotificationInput(input, config.notificationSchedulerEnabled);
+            } catch {
+              throw new Error("CRM email verification notification could not be queued");
+            }
+            return;
+          }
           const updated = await applyEmailValidationEvent(event);
           console.log(`[platform-notification-service] applied CRM email validation event validation_id=${asString(event.validationId || event.validation_id)} targets=${updated}`);
         }
@@ -262,7 +272,7 @@ async function publishNotificationRequest(
   await markRequestQueued(requestRecord.id);
 }
 
-async function queueNotificationInput(parsedInput: NotificationRequestInput): Promise<NotificationQueueResult> {
+async function queueNotificationInput(parsedInput: NotificationRequestInput, scheduleImmediately = false): Promise<NotificationQueueResult> {
   if (parsedInput.idempotency_key) {
     const existing = await findRequestByIdempotencyKey(parsedInput.source, parsedInput.idempotency_key);
     const duplicate = duplicateQueueResult(existing);
@@ -282,7 +292,7 @@ async function queueNotificationInput(parsedInput: NotificationRequestInput): Pr
 
   let requestRecord;
   try {
-    requestRecord = await createNotificationRequest(input, context);
+    requestRecord = await createNotificationRequest(input, context, scheduleImmediately);
   } catch (error) {
     if (input.idempotency_key && isNotificationRequestIdempotencyConflict(error)) {
       const existing = await findRequestByIdempotencyKeyWithRetry(input.source, input.idempotency_key);
