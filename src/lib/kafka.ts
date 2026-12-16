@@ -43,8 +43,8 @@ async function createProducer(): Promise<Producer> {
   return producer;
 }
 
-async function createKafka(): Promise<Kafka> {
-  const credentials = await kafkaCredentials();
+export async function createKafka(scopedCredentials?: { username: string; password: string }): Promise<Kafka> {
+  const credentials = scopedCredentials ?? await kafkaCredentials();
   const sasl = credentials
     ? config.kafkaSaslMechanism === "plain"
       ? { mechanism: "plain" as const, username: credentials.username, password: credentials.password }

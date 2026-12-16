@@ -147,6 +147,13 @@ spec:
                 capabilities = ["read"]
               }
 
+              path "secret/data/kafka-scram-user-account-notification-devices" {
+                capabilities = ["read"]
+              }
+              path "secret/data/kafka-scram-user-account-notification-devices-password" {
+                capabilities = ["read"]
+              }
+
               path "secret/data/kafka-nifi-username" {
                 capabilities = ["read"]
               }
@@ -473,6 +480,8 @@ spec:
               value: "http://vault.vault.svc.cluster.local:8200"
             - name: VAULT_TOKEN_FILE
               value: "/vault-secrets/vault-token"
+            - name: ACCOUNT_NOTIFICATION_DEVICES_ENABLED
+              value: "true"
             - name: KAFKA_BROKERS
               value: "kafka.kafka.svc.internal.lan:9092"
             - name: KAFKA_SASL_MECHANISM

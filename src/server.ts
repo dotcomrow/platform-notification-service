@@ -7,6 +7,7 @@ import { ZodError } from "zod";
 import { config } from "./config.js";
 import { enforceInternalAuth } from "./auth/internal-auth.js";
 import { directusHealth } from "./lib/directus.js";
+import { accountDevicesConsumerReady, watchAccountNotificationDevices } from "./notifications/account-devices-consumer.js";
 import { kafkaConsumerReady, kafkaReady, publishJsonBatch, runJsonConsumer } from "./lib/kafka.js";
 import { asBoolean, asRecord, asString, JsonRecord, redactJsonRecord, truncate } from "./lib/json.js";
 import { vaultValue } from "./lib/vault.js";
@@ -141,6 +142,7 @@ async function runEmailValidationEventListener(): Promise<void> {
 }
 
 void runEmailValidationEventListener();
+void watchAccountNotificationDevices();
 
 function notificationQueuedPayload(recordId: string | null | undefined, duplicate: boolean, status: string, correlationId?: string | null) {
   return {
@@ -811,6 +813,7 @@ app.get("/readyz", async (_req, res) => {
   dependencies.directus = directus;
   const kafka = await kafkaReady();
   dependencies.kafka = kafka;
+  dependencies.account_notification_devices = accountDevicesConsumerReady();
   const emailValidationConsumer = kafkaConsumerReady();
   dependencies.email_validation_consumer = emailValidationConsumer;
   const ok = directus.ok && kafka.ok && emailValidationConsumer.ok;
