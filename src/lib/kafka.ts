@@ -4,8 +4,9 @@ import { JsonRecord, truncate } from "./json.js";
 import { optionalVaultValue } from "./vault.js";
 
 let producerPromise: Promise<Producer> | null = null;
-let consumerPromise: Promise<Consumer> | null = null;
-let consumerState: { ready: boolean; topic?: string; groupId?: string; error?: string } = { ready: false };
+type ConsumerState = { ready: boolean; topic?: string; error?: string };
+const consumers = new Map<string, Consumer>();
+const consumerStates = new Map<string, ConsumerState>();
 
 async function kafkaCredentials(): Promise<{ username: string; password: string } | null> {
   const username = config.kafkaUsername || await optionalVaultValue(config.kafkaUsernameVaultPath, config.kafkaUsernameVaultKey);
@@ -64,17 +65,18 @@ export async function createKafka(scopedCredentials?: { username: string; passwo
 export async function runJsonConsumer(
   topic: string,
   groupId: string,
-  handler: (payload: JsonRecord) => Promise<void>
+  handler: (payload: JsonRecord) => Promise<void>,
+  options: { fromBeginning?: boolean; skipInvalidJson?: boolean } = {}
 ): Promise<void> {
   if (!config.kafkaEnabled) {
     return;
   }
   const kafka = await createKafka();
   const consumer = kafka.consumer({ groupId });
-  consumerPromise = Promise.resolve(consumer);
-  consumerState = { ready: false, topic, groupId };
+  consumers.set(groupId, consumer);
+  consumerStates.set(groupId, { ready: false, topic });
   consumer.on(consumer.events.GROUP_JOIN, () => {
-    consumerState = { ready: true, topic, groupId };
+    consumerStates.set(groupId, { ready: true, topic });
   });
   let finishConsumer: (() => void) | null = null;
   let failConsumer: ((error: Error) => void) | null = null;
@@ -83,42 +85,54 @@ export async function runJsonConsumer(
     failConsumer = reject;
   });
   consumer.on(consumer.events.CRASH, ({ payload }) => {
-    consumerState = { ready: false, topic, groupId, error: truncate(payload.error.message, 500) };
+    consumerStates.set(groupId, { ready: false, topic, error: truncate(payload.error.message, 500) });
     if (!payload.restart) {
       failConsumer?.(payload.error);
     }
   });
   consumer.on(consumer.events.DISCONNECT, () => {
-    consumerState = { ...consumerState, ready: false };
+    consumerStates.set(groupId, { ...consumerStates.get(groupId), ready: false });
   });
   consumer.on(consumer.events.STOP, () => {
     finishConsumer?.();
   });
-  await consumer.connect();
-  await consumer.subscribe({ topic, fromBeginning: false });
-  await consumer.run({
-    eachMessage: async ({ message }) => {
-      const text = message.value?.toString("utf8") || "";
-      const parsed = JSON.parse(text) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Kafka event payload must be a JSON object.");
+  try {
+    await consumer.connect();
+    await consumer.subscribe({ topic, fromBeginning: options.fromBeginning ?? false });
+    await consumer.run({
+      eachMessage: async ({ message }) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(message.value?.toString("utf8") || "");
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("Kafka event payload must be a JSON object.");
+          }
+        } catch (error) {
+          if (!options.skipInvalidJson) throw error;
+          console.warn(`[platform-notification-service] discarded malformed event on ${topic}`);
+          return;
+        }
+        await handler(parsed as JsonRecord);
       }
-      await handler(parsed as JsonRecord);
-    }
-  });
-  await lifecycle;
+    });
+    await lifecycle;
+  } finally {
+    await consumer.disconnect().catch(() => {});
+    consumers.delete(groupId);
+  }
 }
 
-export function kafkaConsumerReady(): { ok: boolean; enabled: boolean; topic?: string; group_id?: string; error?: string } {
-  if (!config.kafkaEnabled) {
-    return { ok: true, enabled: false };
-  }
+export function kafkaConsumerReady(
+  groupId = config.crmEmailValidationConsumerGroup, enabled = config.kafkaEnabled
+): { ok: boolean; enabled: boolean; topic?: string; group_id?: string; error?: string } {
+  if (!enabled || !config.kafkaEnabled) return { ok: true, enabled: false };
+  const state = consumerStates.get(groupId);
   return {
-    ok: consumerState.ready,
+    ok: state?.ready ?? false,
     enabled: true,
-    topic: consumerState.topic,
-    group_id: consumerState.groupId,
-    ...(consumerState.error ? { error: consumerState.error } : {})
+    topic: state?.topic,
+    group_id: groupId,
+    ...(state?.error ? { error: state.error } : {})
   };
 }
 
@@ -175,12 +189,5 @@ process.on("beforeExit", async () => {
       // Process shutdown should not be blocked by producer cleanup.
     }
   }
-  if (consumerPromise) {
-    try {
-      const activeConsumer = await consumerPromise;
-      await activeConsumer.disconnect();
-    } catch {
-      // Process shutdown should not be blocked by consumer cleanup.
-    }
-  }
+  await Promise.allSettled([...consumers.values()].map((consumer) => consumer.disconnect()));
 });

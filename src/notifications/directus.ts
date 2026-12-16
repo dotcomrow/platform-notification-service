@@ -491,7 +491,10 @@ function fallbackRenderedMessage(
     title: subject,
     body,
     text: body,
-    data: input.presentation?.url ? { url: input.presentation.url } : {},
+    data: {
+      ...(input.presentation?.url ? { url: input.presentation.url } : {}),
+      ...(input.presentation?.navigation_kind ? { navigation_kind: input.presentation.navigation_kind } : {})
+    },
     options: {
       tone: notificationTone(input),
       ...(input.presentation?.url ? { url: input.presentation.url } : {}),
@@ -559,7 +562,8 @@ async function renderNotificationMessage(
   const templateOptions = asRecord(renderTemplateJson(template.options_template_json ?? {}, parameters)) ?? {};
   const data = {
     ...templateData,
-    ...(input.presentation?.url ? { url: input.presentation.url } : {})
+    ...(input.presentation?.url ? { url: input.presentation.url } : {}),
+    ...(input.presentation?.navigation_kind ? { navigation_kind: input.presentation.navigation_kind } : {})
   };
   const options = {
     ...templateOptions,

@@ -23,6 +23,7 @@ export type NotificationPresentationAction = {
 };
 
 export type NotificationPresentation = {
+  navigation_kind?: "community.activity";
   url?: string;
   icon_url?: string;
   image_url?: string;

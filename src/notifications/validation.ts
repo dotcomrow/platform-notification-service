@@ -29,6 +29,7 @@ const notificationActionSchema = z.object({
   icon_url: z.string().trim().min(1).max(2048).optional()
 }).strict();
 const notificationPresentationSchema = z.object({
+  navigation_kind: z.literal("community.activity").optional(),
   url: z.string().trim().min(1).max(2048).optional(),
   icon_url: z.string().trim().min(1).max(2048).optional(),
   image_url: z.string().trim().min(1).max(2048).optional(),
