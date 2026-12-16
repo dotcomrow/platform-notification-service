@@ -1,3 +1,4 @@
+import { communityActivityNotification } from "./notifications/community-activity.js";
 import express, { NextFunction, Request, Response } from "express";
 import { randomUUID } from "node:crypto";
 import helmet from "helmet";
@@ -153,6 +154,43 @@ async function runEmailValidationEventListener(): Promise<void> {
 
 void runEmailValidationEventListener();
 void watchAccountNotificationDevices();
+
+async function runCommunityActivityListener(): Promise<void> {
+  if (!config.kafkaEnabled || !config.communityActivityAdminEmail) return;
+  if (!config.notificationSchedulerEnabled) {
+    console.error("[platform-notification-service] Community notifications require the notification scheduler");
+    return;
+  }
+  while (true) {
+    try {
+      await runJsonConsumer(
+        config.communityActivityTopic,
+        config.communityActivityConsumerGroup,
+        async (event) => {
+          const input = communityActivityNotification(event, {
+            email: config.communityActivityAdminEmail,
+            productionSiteEnabled: config.communityActivityProductionSiteEnabled
+          });
+          if (!input) {
+            console.warn("[platform-notification-service] discarded invalid Community activity event");
+            return;
+          }
+          await queueNotificationInput(input);
+        },
+        { fromBeginning: true, skipInvalidJson: true }
+      );
+    } catch (error) {
+      if ((error as { status?: number } | null)?.status === 404) {
+        console.warn("[platform-notification-service] Community activity waiting for an eligible favorite browser");
+      } else {
+        console.error("[platform-notification-service] Community activity intake failed; retrying");
+      }
+      await wait(30_000);
+    }
+  }
+}
+
+void runCommunityActivityListener();
 
 function notificationQueuedPayload(recordId: string | null | undefined, duplicate: boolean, status: string, correlationId?: string | null) {
   return {
@@ -826,6 +864,9 @@ app.get("/readyz", async (_req, res) => {
   dependencies.account_notification_devices = accountDevicesConsumerReady();
   const emailValidationConsumer = kafkaConsumerReady();
   dependencies.email_validation_consumer = emailValidationConsumer;
+  dependencies.community_activity_consumer = kafkaConsumerReady(
+    config.communityActivityConsumerGroup, Boolean(config.communityActivityAdminEmail)
+  );
   const ok = directus.ok && kafka.ok && emailValidationConsumer.ok;
   res.status(ok ? 200 : 503).json({
     ok,

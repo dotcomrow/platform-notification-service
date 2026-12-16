@@ -482,6 +482,10 @@ spec:
               value: "/vault-secrets/vault-token"
             - name: ACCOUNT_NOTIFICATION_DEVICES_ENABLED
               value: "true"
+            - name: COMMUNITY_ACTIVITY_ADMIN_EMAIL
+              value: "administrator@suncoast.systems"
+            - name: COMMUNITY_ACTIVITY_PRODUCTION_SITE_ENABLED
+              value: "false"
             - name: KAFKA_BROKERS
               value: "kafka.kafka.svc.internal.lan:9092"
             - name: KAFKA_SASL_MECHANISM
