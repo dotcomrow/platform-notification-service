@@ -29,7 +29,6 @@ export function communityActivityNotification(
     source: "discourse",
     channels: ["browser_push"],
     recipients: [{ type: "email", address: options.email }],
-    data: { browser_push_device_target: "favorite_device" },
     metadata: { release_channel, topic_id, post_id },
     subject: `${environment} Community: ${isReply ? "new reply" : "new discussion"}`,
     body: isReply ? "A reply was posted in Community." : "A discussion was started in Community.",
