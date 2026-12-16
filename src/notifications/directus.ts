@@ -989,11 +989,12 @@ export async function findRequestByIdempotencyKey(source: string, idempotencyKey
 
 export async function createNotificationRequest(
   input: NotificationRequestInput,
-  context: NotificationContext
+  context: NotificationContext,
+  scheduleImmediately = false
 ): Promise<NotificationRequestRecord> {
   const now = new Date().toISOString();
   const scheduledForMs = timestampMillis(input.scheduled_for);
-  const scheduled = scheduledForMs !== null && scheduledForMs > Date.now();
+  const scheduled = scheduleImmediately || (scheduledForMs !== null && scheduledForMs > Date.now());
   const response = await directusJson<DirectusItemResponse<NotificationRequestRecord>>(
     `/items/${encodeURIComponent(config.notificationRequestCollection)}`,
     {
@@ -1023,7 +1024,7 @@ export async function createNotificationRequest(
         dedupe_key: input.dedupe_key || null,
         idempotency_key: input.idempotency_key || null,
         correlation_id: input.correlation_id,
-        scheduled_for: input.scheduled_for || null,
+        scheduled_for: input.scheduled_for || (scheduleImmediately ? now : null),
         expires_at: input.expires_at || null,
         requested_at: now,
         queued_at: null,
