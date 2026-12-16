@@ -2,7 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { config } from "../config.js";
 import { DirectusItemResponse, DirectusListResponse, directusJson, queryString } from "../lib/directus.js";
 import { asBoolean, asRecord, asString, JsonRecord, redactJsonRecord, truncate } from "../lib/json.js";
-import { requestEmailValidation } from "./email-validation.js";
+import { crmSignupReleaseChannel, requestEmailValidation } from "./email-validation.js";
 import { setCrmCommunicationPreference } from "./communication-preferences.js";
 import {
   browserPushAppAllowed,
@@ -2455,8 +2455,13 @@ async function synchronizeBrowserSubscriptionEmailValidation(
   const retryTerminalValidation = asString(input.capabilities.reason) === "browser_push_registered"
     && (currentStatus === "failed" || currentStatus === "expired");
   try {
+    const appId = asString(record.app_id) || input.app_id;
+    const app = appId && input.capabilities.origin
+      ? await getPlatformApp(appId).catch(() => null)
+      : null;
     const validation = await requestEmailValidation({
       subscriptionId: record.id,
+      releaseChannel: crmSignupReleaseChannel(input.capabilities.origin, app),
       subjectId: record.user_id ? `directus-user:${record.user_id}` : `email:${email}`,
       email,
       attemptKey: retryTerminalValidation

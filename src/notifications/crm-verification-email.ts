@@ -12,6 +12,7 @@ const verificationRequest = z.strictObject({
   confirmationCode: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   expiresAt: z.iso.datetime(),
   expiresHours: z.number().int().min(1).max(168),
+  releaseChannel: z.enum(["preview", "production"]).optional(),
 });
 
 export function crmVerificationEmailInput(event: unknown, now = Date.now()) {
@@ -20,7 +21,7 @@ export function crmVerificationEmailInput(event: unknown, now = Date.now()) {
     console.warn("Ignoring malformed CRM email verification request");
     return null;
   }
-  const { validationId, email, confirmationCode, expiresAt, expiresHours } = parsed.data;
+  const { validationId, email, confirmationCode, expiresAt, expiresHours, releaseChannel } = parsed.data;
   if (Date.parse(expiresAt) <= now) return null;
 
   const url = new URL(config.crmEmailConfirmationPublicUrl);
@@ -35,5 +36,6 @@ export function crmVerificationEmailInput(event: unknown, now = Date.now()) {
     subject: "Confirm your email address",
     body: `Confirm your email address by opening this link:\n\n${link}\n\nThis link expires in ${expiresHours} hours.`,
     idempotency_key: key, dedupe_key: key, correlation_id: validationId, expires_at: expiresAt,
+    ...(releaseChannel ? { metadata: { release_channel: releaseChannel } } : {}),
   });
 }
