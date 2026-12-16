@@ -109,7 +109,7 @@ export async function runJsonConsumer(
           }
         } catch (error) {
           if (!options.skipInvalidJson) throw error;
-          console.warn(`[platform-notification-service] discarded malformed event on ${topic}`);
+          console.warn("[platform-notification-service] discarded malformed Kafka event");
           return;
         }
         await handler(parsed as JsonRecord);

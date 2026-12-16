@@ -180,8 +180,11 @@ async function runCommunityActivityListener(): Promise<void> {
         { fromBeginning: true, skipInvalidJson: true }
       );
     } catch (error) {
-      const status = (error as { status?: number }).status;
-      console.error(`[platform-notification-service] Community activity intake failed status=${status || "unknown"}`);
+      if ((error as { status?: number } | null)?.status === 404) {
+        console.warn("[platform-notification-service] Community activity waiting for an eligible favorite browser");
+      } else {
+        console.error("[platform-notification-service] Community activity intake failed; retrying");
+      }
       await wait(30_000);
     }
   }
