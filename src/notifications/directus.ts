@@ -101,6 +101,12 @@ function assertBrowserSubscriptionCanUpdate(
   }
 }
 
+function assertBrowserSubscriptionNotRevoked(record: BrowserPushSubscriptionRecord | null | undefined): void {
+  if (record?.status === "revoked") {
+    throw Object.assign(new Error("This notification device was removed from the account."), { status: 410 });
+  }
+}
+
 function assertBrowserSubscriptionMatchesInstallation(
   record: BrowserPushSubscriptionRecord | null | undefined,
   input: BrowserPushSubscriptionInput
@@ -2402,10 +2408,11 @@ function browserSubscriptionEmailValidationPayload(
 export async function upsertBrowserPushSubscription(input: BrowserPushSubscriptionInput): Promise<BrowserPushSubscriptionRecord> {
   return withBrowserSubscriptionUpsertLock(
     browserSubscriptionUpsertLockKeys(input),
-    async () => synchronizeBrowserSubscriptionEmailValidation(
-      await upsertBrowserPushSubscriptionUnlocked(input),
-      input
-    )
+    async () => {
+      const record = await upsertBrowserPushSubscriptionUnlocked(input);
+      assertBrowserSubscriptionNotRevoked(record);
+      return synchronizeBrowserSubscriptionEmailValidation(record, input);
+    },
   );
 }
 
@@ -2566,7 +2573,7 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
   }
 
   const directParams = new URLSearchParams();
-  directParams.set("fields", "id,user_email,email_validation_id,email_validation_status,routine_notifications_enabled");
+  directParams.set("fields", "id,user_email,status,email_validation_id,email_validation_status,routine_notifications_enabled");
   directParams.set("filter[email_validation_id][_eq]", validationId);
   directParams.set("limit", "500");
   addDirectusReadCacheBust(directParams);
@@ -2578,7 +2585,7 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
   const enabledEmails = new Set<string>();
   const eventTime = asString(event.occurredAt || event.occurred_at) || new Date().toISOString();
   for (const target of directTargets.data ?? []) {
-    if (!target.id) {
+    if (!target.id || target.status === "revoked") {
       continue;
     }
     await patchBrowserSubscription(target.id, {
@@ -2619,7 +2626,7 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
     const target = directTargetById.get(subscription.target_record_id)
       ?? await findBrowserSubscriptionById(subscription.target_record_id);
     const email = normalizedIdentityPart(target?.user_email);
-    if (status === "validated" && target?.id && email) {
+    if (status === "validated" && target?.id && target.status !== "revoked" && email) {
       if (!enabledEmails.has(email)) {
         await setCrmCommunicationPreference({
           email,
@@ -2636,7 +2643,7 @@ export async function applyEmailValidationEvent(event: JsonRecord): Promise<numb
       });
       updatedTargetIds.add(target.id);
     }
-    if (!updatedTargetIds.has(subscription.target_record_id)) {
+    if (target?.status !== "revoked" && !updatedTargetIds.has(subscription.target_record_id)) {
       await patchBrowserSubscription(subscription.target_record_id, {
         email_validation_status: status,
         email_validation_checked_at: eventTime,
@@ -2698,6 +2705,7 @@ export async function updateBrowserPushSubscriptionCommunicationPreference(
   if (!browserSubscriptionProofMatches(existing, input.browser_subscription_client_secret)) {
     throw Object.assign(new Error("Browser subscription ownership proof is required."), { status: 403 });
   }
+  assertBrowserSubscriptionNotRevoked(existing);
   const enabled = input.routine_notifications_enabled === true;
   const email = normalizedIdentityPart(existing.user_email);
   if (enabled && email && existing.email_validation_status !== "validated") {
@@ -2754,6 +2762,7 @@ export async function resolveBrowserPushSubscriptionOwnership(
   ) {
     throw Object.assign(new Error("Browser subscription was not found."), { status: 404 });
   }
+  assertBrowserSubscriptionNotRevoked(existing);
   return existing;
 }
 
@@ -2956,6 +2965,7 @@ async function upsertBrowserPushSubscriptionUnlocked(input: BrowserPushSubscript
     assertBrowserSubscriptionMatchesInstallation(existingById, input);
     const existing = existingById ?? await findBrowserSubscriptionByInstallationId(input.browser_installation_id);
     assertBrowserSubscriptionCanUpdate(existing, input);
+    assertBrowserSubscriptionNotRevoked(existing);
     const routingPayload = await browserPushRoutingPayload(input, existing);
     const commonPayload = {
       source: input.source,
@@ -3037,6 +3047,8 @@ async function upsertBrowserPushSubscriptionUnlocked(input: BrowserPushSubscript
     : null;
   const existing = byId ?? byEndpoint ??
     (browserSubscriptionProofMatches(byInstallation, input.browser_subscription_client_secret) ? byInstallation : null);
+  assertBrowserSubscriptionNotRevoked(byInstallation);
+  assertBrowserSubscriptionNotRevoked(existing);
   const routingPayload = await browserPushRoutingPayload(input, existing);
   const payload = {
     source: input.source,
@@ -3096,6 +3108,7 @@ async function upsertBrowserPushSubscriptionUnlocked(input: BrowserPushSubscript
       const raced = await findBrowserSubscriptionAfterEndpointConflict(endpointHash, input.browser_installation_id);
       if (raced?.id) {
         assertBrowserSubscriptionCanUpdate(raced, input);
+        assertBrowserSubscriptionNotRevoked(raced);
         const patched = await patchBrowserSubscription(raced.id, payload);
         const result = patched ?? { ...raced, ...payload };
         await supersedeOtherBrowserSubscriptions(result);

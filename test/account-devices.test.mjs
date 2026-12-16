@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listAccountNotificationDevices } from "../dist/notifications/account-devices.js";
+import { listAccountNotificationDevices, removeAccountNotificationDevice } from "../dist/notifications/account-devices.js";
 
 const id = (number) => `8e851081-1868-4b04-ac82-${String(number).padStart(12, "0")}`;
 
@@ -14,10 +14,11 @@ test("lists only the verified mailbox and returns safe device fields", async () 
         endpoint: "https://push.example/private", auth: "private" },
       { id: id(2), user_email: "other-owner@example.com", status: "active" },
       { id: id(3), user_email: "owner@example.com", status: "superseded" },
+      { id: id(4), user_email: "owner@example.com", status: "revoked" },
     ] };
   });
 
-  assert.deepEqual(result, { devices: [{ browser: "Chrome on Windows", site: "www.suncoast.systems",
+  assert.deepEqual(result, { devices: [{ id: id(1), browser: "Chrome on Windows", site: "www.suncoast.systems",
     status: "active", last_seen_at: null }], next_cursor: null });
 });
 
@@ -34,11 +35,57 @@ test("continues after the last displayed device without dropping rows", async ()
   assert.equal(first.devices.length, 30);
   assert.equal(first.next_cursor, id(30));
   const second = await listAccountNotificationDevices("owner@example.com", first.next_cursor, get);
-  assert.deepEqual(second, { devices: [{ browser: "Browser", site: null, status: "inactive", last_seen_at: null }], next_cursor: null });
+  assert.deepEqual(second, { devices: [{ id: id(31), browser: "Browser", site: null, status: "inactive", last_seen_at: null }], next_cursor: null });
 });
 
 test("rejects an absent account email or malformed continuation before querying storage", async () => {
   const get = () => assert.fail("unscoped storage query");
   await assert.rejects(listAccountNotificationDevices("", "", get), /Invalid account device scope/);
   await assert.rejects(listAccountNotificationDevices("owner@example.com", "arbitrary", get), /Invalid account device scope/);
+});
+
+test("removes only the selected device and retries safely", async () => {
+  const row = { id: id(2), user_email: "Owner@example.com", status: "active" };
+  let updates = 0;
+  const request = async (path, options) => {
+    const url = new URL(path, "https://directus.test");
+    if (!options) {
+      assert.equal(url.searchParams.get("filter[id][_eq]"), row.id);
+      return { data: [row] };
+    }
+    assert.ok(url.pathname.endsWith("/" + row.id));
+    assert.deepEqual(options, {
+      method: "PATCH",
+      body: { status: "revoked", metadata_json: { account_removal_email: "owner@example.com" } },
+    });
+    updates++;
+    row.status = "revoked";
+    return { data: { ...row, metadata_json: { account_removed_at: "2026-12-16T00:00:00Z" } } };
+  };
+  assert.deepEqual(await removeAccountNotificationDevice(" Owner@example.com ", row.id, request), { removed: true });
+  assert.deepEqual(await removeAccountNotificationDevice("owner@example.com", row.id, request), { removed: true });
+  assert.equal(updates, 1);
+});
+
+test("fails uniformly for unowned, missing and superseded device IDs", async () => {
+  const rows = [
+    [],
+    [{ id: id(2), user_email: "other-owner@example.com", status: "active" }],
+    [{ id: id(2), user_email: "other-owner@example.com", status: "revoked" }],
+    [{ id: id(2), user_email: "owner@example.com", status: "superseded" }],
+  ];
+  for (const data of rows) {
+    await assert.rejects(removeAccountNotificationDevice("owner@example.com", id(2), async (_, options) => {
+      assert.equal(options, undefined);
+      return { data };
+    }), /Notification device is unavailable/);
+  }
+});
+
+test("requires an actual database revocation before reporting success", async () => {
+  const request = async (_, options) => {
+    const row = { id: id(2), user_email: "owner@example.com", status: "active" };
+    return options ? { data: { ...row, status: "revoked" } } : { data: [row] };
+  };
+  await assert.rejects(removeAccountNotificationDevice("owner@example.com", id(2), request), /could not be confirmed/);
 });
