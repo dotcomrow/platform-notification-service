@@ -1,5 +1,5 @@
 import { asRecord, asString, type JsonRecord } from "../lib/json.js";
-import { directusJson, type DirectusListResponse } from "../lib/directus.js";
+import { directusJson, type DirectusItemResponse, type DirectusListResponse } from "../lib/directus.js";
 import { config } from "../config.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -9,6 +9,14 @@ const fields = "id,user_email,status,permission,user_agent,capabilities_json,las
 
 function normalizedEmail(value: unknown): string {
   return asString(value).trim().toLowerCase();
+}
+
+function verifiedAccountEmail(value: string): string {
+  const email = normalizedEmail(value);
+  if (email.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(email)) {
+    throw new Error("Invalid account device scope.");
+  }
+  return email;
 }
 
 function browserLabel(userAgent: string): string {
@@ -42,10 +50,8 @@ export async function listAccountNotificationDevices(
   cursor = "",
   get = directusJson,
 ): Promise<JsonRecord> {
-  const email = normalizedEmail(emailValue);
-  if (email.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(email) || (cursor && !uuid.test(cursor))) {
-    throw new Error("Invalid account device scope.");
-  }
+  const email = verifiedAccountEmail(emailValue);
+  if (cursor && !uuid.test(cursor)) throw new Error("Invalid account device scope.");
   const devices: JsonRecord[] = [];
   let after = cursor;
   let nextCursor: string | null = null;
@@ -53,7 +59,7 @@ export async function listAccountNotificationDevices(
   for (let batch = 0; batch < 5; batch++) {
     const params = new URLSearchParams({ fields, sort: "id", limit: String(batchSize) });
     params.set("filter[user_email][_icontains]", email);
-    params.set("filter[status][_neq]", "superseded");
+    params.set("filter[status][_nin]", "superseded,revoked");
     if (after) params.set("filter[id][_gt]", after);
     const response = await get<DirectusListResponse<JsonRecord>>(
       `/items/${encodeURIComponent(config.notificationBrowserSubscriptionCollection)}?${params}`,
@@ -62,9 +68,10 @@ export async function listAccountNotificationDevices(
     for (const record of rows) {
       const id = asString(record.id);
       if (!uuid.test(id) || (after && id <= after)) throw new Error("Device pagination did not advance.");
-      if (normalizedEmail(record.user_email) === email && record.status !== "superseded") {
+      if (normalizedEmail(record.user_email) === email && record.status !== "superseded" && record.status !== "revoked") {
         if (devices.length === pageSize) return { devices, next_cursor: after };
         devices.push({
+          id,
           browser: browserLabel(asString(record.user_agent)),
           site: siteName(record),
           status: record.status === "active" && record.permission === "granted" ? "active" : "inactive",
@@ -77,4 +84,36 @@ export async function listAccountNotificationDevices(
     if (batch === 4) nextCursor = after;
   }
   return { devices, next_cursor: nextCursor };
+}
+
+export async function removeAccountNotificationDevice(
+  emailValue: string,
+  deviceId: string,
+  request = directusJson,
+): Promise<JsonRecord> {
+  const email = verifiedAccountEmail(emailValue);
+  if (!uuid.test(deviceId)) throw new Error("Invalid account device scope.");
+  const collection = `/items/${encodeURIComponent(config.notificationBrowserSubscriptionCollection)}`;
+  const params = new URLSearchParams({
+    fields: "id,user_email,status",
+    "filter[id][_eq]": deviceId,
+    limit: "1",
+  });
+  const result = await request<DirectusListResponse<JsonRecord>>(`${collection}?${params}`);
+  const record = result.data?.[0];
+  if (!record || record.id !== deviceId || normalizedEmail(record.user_email) !== email || record.status === "superseded") {
+    throw new Error("Notification device is unavailable.");
+  }
+  if (record.status === "revoked") return { removed: true };
+
+  // The database checks the current owner again before committing the status change.
+  const updated = await request<DirectusItemResponse<JsonRecord>>(
+    `${collection}/${deviceId}?fields=id,user_email,status,metadata_json`,
+    { method: "PATCH", body: { status: "revoked", metadata_json: { account_removal_email: email } } },
+  );
+  if (updated.data?.id !== deviceId || normalizedEmail(updated.data.user_email) !== email
+      || updated.data.status !== "revoked" || !asRecord(updated.data.metadata_json)?.account_removed_at) {
+    throw new Error("Notification device removal could not be confirmed.");
+  }
+  return { removed: true };
 }
