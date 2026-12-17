@@ -2,7 +2,7 @@ import { asRecord, asString, type JsonRecord } from "../lib/json.js";
 import { createKafka } from "../lib/kafka.js";
 import { optionalVaultValue } from "../lib/vault.js";
 import { config } from "../config.js";
-import { listAccountNotificationDevices, removeAccountNotificationDevice } from "./account-devices.js";
+import { listAccountNotificationDevices, removeAccountNotificationDevice, setAccountNotificationRouting } from "./account-devices.js";
 
 const handler = "account-notification-devices";
 const requestTopic = "account.notification-devices.requests.v1";
@@ -20,7 +20,7 @@ export async function accountDevicesResponse(request: JsonRecord): Promise<JsonR
   const requestId = asString(request.request_id);
   const clientId = asString(request.client_id);
   const expires = Date.parse(asString(options?.expires_at));
-  if (request.spec_version !== "async.request.v1" || route?.handler !== handler || (route.operation !== "list" && route.operation !== "remove")
+  if (request.spec_version !== "async.request.v1" || route?.handler !== handler || (!["list", "remove", "set-routing"].includes(asString(route.operation)))
       || options?.reply_topic !== responseTopic || !/^[0-9a-f-]{36}$/.test(requestId)
       || !/^account-notification-devices:(internal|external):[A-Za-z0-9_-]{1,128}$/.test(clientId)
       || !Number.isFinite(expires) || expires <= Date.now()) return null;
@@ -35,10 +35,13 @@ export async function accountDevicesResponse(request: JsonRecord): Promise<JsonR
     const email = asString(payload?.verified_email);
     const response = route.operation === "remove"
       ? await removeAccountNotificationDevice(email, asString(payload?.device_id))
-      : await listAccountNotificationDevices(email, asString(payload?.cursor));
+      : route.operation === "set-routing"
+        ? await setAccountNotificationRouting(email, asString(payload?.target), asString(payload?.favorite_device_id))
+        : await listAccountNotificationDevices(email, asString(payload?.cursor));
     return { ...result, status: "succeeded", response_payload: response };
   } catch {
-    return { ...result, status: "failed", error_payload: { code: route.operation === "remove" ? "DEVICE_REMOVE_UNAVAILABLE" : "DEVICE_LIST_UNAVAILABLE" } };
+    return { ...result, status: "failed", error_payload: { code: route.operation === "remove" ? "DEVICE_REMOVE_UNAVAILABLE"
+      : route.operation === "set-routing" ? "DEVICE_ROUTING_UNAVAILABLE" : "DEVICE_LIST_UNAVAILABLE" } };
   }
 }
 

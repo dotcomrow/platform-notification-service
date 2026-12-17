@@ -1,11 +1,13 @@
 import { asRecord, asString, type JsonRecord } from "../lib/json.js";
 import { directusJson, type DirectusItemResponse, type DirectusListResponse } from "../lib/directus.js";
 import { config } from "../config.js";
+import { normalizeBrowserPushDeviceTarget } from "./browser-push-routing.js";
+import { setBrowserPushSubscriptionRouting } from "./directus.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const pageSize = 30;
 const batchSize = 100;
-const fields = "id,user_email,status,permission,user_agent,capabilities_json,last_seen_at";
+const fields = "id,user_email,status,permission,user_agent,capabilities_json,last_seen_at,endpoint_hash,routine_notifications_enabled,is_preferred,browser_push_device_target";
 
 function normalizedEmail(value: unknown): string {
   return asString(value).trim().toLowerCase();
@@ -76,6 +78,10 @@ export async function listAccountNotificationDevices(
           site: siteName(record),
           status: record.status === "active" && record.permission === "granted" ? "active" : "inactive",
           last_seen_at: asString(record.last_seen_at) || null,
+          favorite: record.is_preferred === true,
+          routing_target: normalizeBrowserPushDeviceTarget(record.browser_push_device_target),
+          routing_eligible: record.status === "active" && record.permission === "granted"
+            && Boolean(record.endpoint_hash) && record.routine_notifications_enabled !== false,
         });
       }
       after = id;
@@ -116,4 +122,25 @@ export async function removeAccountNotificationDevice(
     throw new Error("Notification device removal could not be confirmed.");
   }
   return { removed: true };
+}
+
+export async function setAccountNotificationRouting(
+  emailValue: string,
+  mode: string,
+  favoriteDeviceId: string,
+  save = setBrowserPushSubscriptionRouting,
+): Promise<JsonRecord> {
+  const email = verifiedAccountEmail(emailValue);
+  if ((mode !== "all_devices" && mode !== "favorite_device")
+      || (mode === "favorite_device" ? !uuid.test(favoriteDeviceId) : Boolean(favoriteDeviceId))) {
+    throw new Error("Invalid account device routing.");
+  }
+  const result = await save({ user_email: email, browser_push_device_target: mode }, {
+    accountOwner: true,
+    favoriteDeviceId: favoriteDeviceId || undefined,
+  });
+  return {
+    routing_target: result.browser_push_device_target,
+    favorite_device_id: favoriteDeviceId || null,
+  };
 }
