@@ -2841,6 +2841,8 @@ export async function setBrowserPushSubscriptionRouting(
 
   const params = new URLSearchParams();
   params.set("fields", BROWSER_SUBSCRIPTION_LOOKUP_FIELDS);
+  // Revoked subscriptions retain their cleared routing fields on update.
+  params.set("filter[status][_eq]", "active");
   params.set(`filter[${identityField}][${suppliedEmail ? "_icontains" : "_eq"}]`, identityValue);
   params.set("sort", "-last_seen_at,-date_updated,-date_created");
   params.set("limit", "500");
