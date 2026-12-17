@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { parseNotificationRequest } from "./validation.js";
 
+export type SignalResultChannel = "preview" | "production";
+
 const notificationEvent = z.strictObject({
   schema_version: z.literal(1),
-  release_channel: z.literal("preview"),
+  release_channel: z.enum(["preview", "production"]),
   run_id: z.uuid(),
   kind: z.enum(["automatic", "test"]),
   recipient_email: z.email().max(254),
@@ -11,9 +13,9 @@ const notificationEvent = z.strictObject({
   body: z.string().trim().min(1).max(240),
 });
 
-export function signalResultNotification(event: unknown, origin: string) {
+export function signalResultNotification(event: unknown, channel: SignalResultChannel, origin: string) {
   const parsed = notificationEvent.safeParse(event);
-  if (!parsed.success) return null;
+  if (!parsed.success || parsed.data.release_channel !== channel) return null;
   const value = parsed.data;
   return parseNotificationRequest({
     event_key: "signal.result-action.notification",
@@ -22,9 +24,9 @@ export function signalResultNotification(event: unknown, origin: string) {
     recipients: [{ type: "email", address: value.recipient_email }],
     subject: value.kind === "test" ? `Signal test: ${value.subject}` : value.subject,
     body: value.body,
-    metadata: { release_channel: "preview", result_action_run_id: value.run_id, sent_from_url: origin },
+    metadata: { release_channel: channel, result_action_run_id: value.run_id, sent_from_url: origin },
     presentation: { url: new URL("/?view=result-actions", origin).href },
-    idempotency_key: `signal-preview-result-action:${value.run_id}`,
+    idempotency_key: `signal-${channel}-result-action:${value.run_id}`,
     correlation_id: value.run_id,
   });
 }

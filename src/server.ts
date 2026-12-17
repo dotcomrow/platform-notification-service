@@ -1,4 +1,4 @@
-import { signalResultNotification } from "./notifications/signal-result-action.js";
+import { signalResultNotification, type SignalResultChannel } from "./notifications/signal-result-action.js";
 import { communityActivityNotification } from "./notifications/community-activity.js";
 import express, { NextFunction, Request, Response } from "express";
 import { randomUUID } from "node:crypto";
@@ -193,23 +193,21 @@ async function runCommunityActivityListener(): Promise<void> {
 
 void runCommunityActivityListener();
 
-const signalResultGroup = "platform-notification-signal-preview-result-actions-v1";
-const signalPreviewOrigin = process.env.SIGNAL_RESULT_ACTIONS_PREVIEW_ORIGIN;
-async function runSignalResultListener(origin: string): Promise<void> {
+async function runSignalResultListener(channel: SignalResultChannel, origin: string): Promise<void> {
   if (!config.kafkaEnabled || !config.notificationSchedulerEnabled) {
     console.error("[platform-notification-service] Signal Result actions require Kafka and the notification scheduler");
     return;
   }
   while (true) {
     try {
-      await runJsonConsumer("signal.preview.result-actions.notifications.v1", signalResultGroup, async (event) => {
-        const input = signalResultNotification(event, origin);
+      await runJsonConsumer(`signal.${channel}.result-actions.notifications.v1`, `platform-notification-signal-${channel}-result-actions-v1`, async (event) => {
+        const input = signalResultNotification(event, channel, origin);
         if (!input) return;
         try {
           await queueNotificationInput(input, true);
         } catch (error) {
           if ((error as { status?: number } | null)?.status === 404) {
-            console.warn("[platform-notification-service] Signal Result actions found no eligible preview browser");
+            console.warn("[platform-notification-service] Signal Result actions found no eligible browser in its release channel");
             return;
           }
           throw new Error("Signal Result actions notification could not be queued");
@@ -221,7 +219,21 @@ async function runSignalResultListener(origin: string): Promise<void> {
     }
   }
 }
-if (signalPreviewOrigin) void runSignalResultListener(signalPreviewOrigin);
+const signalResultOrigins = [
+  ["preview", process.env.SIGNAL_RESULT_ACTIONS_PREVIEW_ORIGIN],
+  ["production", process.env.SIGNAL_RESULT_ACTIONS_PRODUCTION_ORIGIN],
+] as const;
+for (const [channel, origin] of signalResultOrigins) {
+  if (origin) {
+    const parsed = URL.parse(origin);
+    const matches = signalResultOrigins.filter(([, value]) => value && URL.parse(value)?.origin === parsed?.origin);
+    if (parsed?.protocol === "https:" && matches.length === 1) {
+      void runSignalResultListener(channel, parsed.origin);
+    } else {
+      console.error("[platform-notification-service] Signal Result actions requires a distinct HTTPS origin", channel);
+    }
+  }
+}
 
 
 function notificationQueuedPayload(recordId: string | null | undefined, duplicate: boolean, status: string, correlationId?: string | null) {

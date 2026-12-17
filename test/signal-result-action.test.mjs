@@ -9,7 +9,7 @@ const event = {
 };
 
 test("a preview result uses the owner address and the shared saved device routing", () => {
-  const input = signalResultNotification(event, origin);
+  const input = signalResultNotification(event, "preview", origin);
   assert.deepEqual(input.recipients, [{ type: "email", address: event.recipient_email, data: {} }]);
   assert.deepEqual(input.channels, ["browser_push"]);
   assert.equal(input.metadata.sent_from_url, origin);
@@ -20,6 +20,16 @@ test("a preview result uses the owner address and the shared saved device routin
 });
 
 test("the preview consumer drops production messages and unrecognized fields", () => {
-  assert.equal(signalResultNotification({ ...event, release_channel: "production" }, origin), null);
-  assert.equal(signalResultNotification({ ...event, url: "https://other.example.test" }, origin), null);
+  assert.equal(signalResultNotification({ ...event, release_channel: "production" }, "preview", origin), null);
+  assert.equal(signalResultNotification({ ...event, url: "https://other.example.test" }, "preview", origin), null);
+});
+
+
+test("production keeps its own origin and rejects preview events", () => {
+  const productionOrigin = "https://research.suncoast.systems";
+  const input = signalResultNotification({ ...event, release_channel: "production" }, "production", productionOrigin);
+  assert.equal(input.metadata.sent_from_url, productionOrigin);
+  assert.equal(input.presentation.url, productionOrigin + "/?view=result-actions");
+  assert.equal(input.idempotency_key, "signal-production-result-action:" + event.run_id);
+  assert.equal(signalResultNotification(event, "production", productionOrigin), null);
 });

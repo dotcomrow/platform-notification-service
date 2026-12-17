@@ -484,6 +484,8 @@ spec:
               value: "true"
             - name: SIGNAL_RESULT_ACTIONS_PREVIEW_ORIGIN
               value: "https://research-preview.suncoast.systems"
+            - name: SIGNAL_RESULT_ACTIONS_PRODUCTION_ORIGIN
+              value: "https://research.suncoast.systems"
             - name: COMMUNITY_ACTIVITY_ADMIN_EMAIL
               value: "administrator@suncoast.systems"
             - name: COMMUNITY_ACTIVITY_PRODUCTION_SITE_ENABLED
