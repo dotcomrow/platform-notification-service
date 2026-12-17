@@ -2829,13 +2829,14 @@ export async function setPreferredBrowserPushSubscription(
 }
 
 export async function setBrowserPushSubscriptionRouting(
-  input: BrowserPushSubscriptionRoutingInput
+  input: BrowserPushSubscriptionRoutingInput,
+  options: { accountOwner?: boolean; favoriteDeviceId?: string } = {}
 ): Promise<BrowserPushSubscriptionRoutingResult> {
   const suppliedUserId = normalizedIdentityPart(input.user_id);
   const suppliedEmail = normalizedIdentityPart(input.user_email);
   const identityField = suppliedEmail ? "user_email" : "user_id";
   const identityValue = suppliedEmail || suppliedUserId;
-  if (!identityValue) {
+  if (!identityValue || (options.accountOwner && !suppliedEmail)) {
     throw Object.assign(new Error("user_id or user_email is required."), { status: 400 });
   }
 
@@ -2857,7 +2858,8 @@ export async function setBrowserPushSubscriptionRouting(
   const eligible = matching.filter((record) =>
     record.status === "active" &&
     record.permission === "granted" &&
-    Boolean(record.endpoint_hash)
+    Boolean(record.endpoint_hash) &&
+    (!options.accountOwner || record.routine_notifications_enabled !== false)
   );
   if (eligible.length === 0) {
     throw Object.assign(new Error("No active browser notification devices were found for this user."), { status: 404 });
@@ -2867,7 +2869,9 @@ export async function setBrowserPushSubscriptionRouting(
   if (input.browser_push_device_target === "all_devices") {
     selected = eligible;
   } else if (input.browser_push_device_target === "favorite_device") {
-    const favorite = eligible.find((record) => record.is_preferred === true);
+    const favorite = options.favoriteDeviceId
+      ? eligible.find((record) => record.id === options.favoriteDeviceId)
+      : eligible.find((record) => record.is_preferred === true);
     if (!favorite) {
       throw Object.assign(new Error("Choose a favorite browser notification device first."), { status: 409 });
     }
@@ -2887,15 +2891,39 @@ export async function setBrowserPushSubscriptionRouting(
   const now = new Date().toISOString();
   for (const record of matching) {
     const shouldTarget = selectedIds.has(record.id);
+    const nextFavorite = options.favoriteDeviceId ? record.id === options.favoriteDeviceId : undefined;
     if (
-      record.is_notification_target !== shouldTarget
-      || normalizeBrowserPushDeviceTarget(record.browser_push_device_target) !== input.browser_push_device_target
-    ) {
-      await patchBrowserSubscription(record.id, {
-        is_notification_target: shouldTarget,
-        browser_push_device_target: input.browser_push_device_target,
-        date_updated: now
-      });
+      record.is_notification_target === shouldTarget
+      && normalizeBrowserPushDeviceTarget(record.browser_push_device_target) === input.browser_push_device_target
+      && (nextFavorite === undefined || record.is_preferred === nextFavorite)
+    ) continue;
+
+    const patch = {
+      is_notification_target: shouldTarget,
+      browser_push_device_target: input.browser_push_device_target,
+      ...(nextFavorite === undefined ? {} : { is_preferred: nextFavorite }),
+      date_updated: now
+    };
+    if (options.accountOwner) {
+      // Recheck the currently stored owner and eligibility before writing each row.
+      const guarded = await directusJson<DirectusListResponse<BrowserPushSubscriptionRecord>>(
+        `/items/${encodeURIComponent(config.notificationBrowserSubscriptionCollection)}`, {
+          method: "PATCH",
+          body: directusBulkUpdateBody(patch, {
+            filter: {
+              id: { _eq: record.id }, user_email: { _eq: record.user_email }, status: { _eq: "active" },
+              ...(shouldTarget ? { permission: { _eq: "granted" }, endpoint_hash: { _nnull: true } } : {})
+            },
+            fields: ["id"],
+            limit: 1
+          })
+        }
+      );
+      if (guarded.data?.[0]?.id !== record.id) {
+        throw Object.assign(new Error("Browser notification device ownership changed while saving."), { status: 409 });
+      }
+    } else {
+      await patchBrowserSubscription(record.id, patch);
     }
   }
 
@@ -2912,6 +2940,7 @@ export async function setBrowserPushSubscriptionRouting(
     const verified = verifiedById.get(record.id);
     return !verified
       || verified.is_notification_target !== selectedIds.has(record.id)
+      || (options.favoriteDeviceId && verified.is_preferred !== (record.id === options.favoriteDeviceId))
       || normalizeBrowserPushDeviceTarget(verified.browser_push_device_target) !== input.browser_push_device_target;
   });
   if (failedRecord) {
