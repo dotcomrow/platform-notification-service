@@ -1,3 +1,4 @@
+import { signalResultNotification } from "./notifications/signal-result-action.js";
 import { communityActivityNotification } from "./notifications/community-activity.js";
 import express, { NextFunction, Request, Response } from "express";
 import { randomUUID } from "node:crypto";
@@ -191,6 +192,37 @@ async function runCommunityActivityListener(): Promise<void> {
 }
 
 void runCommunityActivityListener();
+
+const signalResultGroup = "platform-notification-signal-preview-result-actions-v1";
+const signalPreviewOrigin = process.env.SIGNAL_RESULT_ACTIONS_PREVIEW_ORIGIN;
+async function runSignalResultListener(origin: string): Promise<void> {
+  if (!config.kafkaEnabled || !config.notificationSchedulerEnabled) {
+    console.error("[platform-notification-service] Signal Result actions require Kafka and the notification scheduler");
+    return;
+  }
+  while (true) {
+    try {
+      await runJsonConsumer("signal.preview.result-actions.notifications.v1", signalResultGroup, async (event) => {
+        const input = signalResultNotification(event, origin);
+        if (!input) return;
+        try {
+          await queueNotificationInput(input, true);
+        } catch (error) {
+          if ((error as { status?: number } | null)?.status === 404) {
+            console.warn("[platform-notification-service] Signal Result actions found no eligible preview browser");
+            return;
+          }
+          throw new Error("Signal Result actions notification could not be queued");
+        }
+      }, { fromBeginning: true, skipInvalidJson: true });
+    } catch {
+      console.error("[platform-notification-service] Signal Result actions consumer will retry");
+      await wait(30_000);
+    }
+  }
+}
+if (signalPreviewOrigin) void runSignalResultListener(signalPreviewOrigin);
+
 
 function notificationQueuedPayload(recordId: string | null | undefined, duplicate: boolean, status: string, correlationId?: string | null) {
   return {

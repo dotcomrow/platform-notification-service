@@ -482,6 +482,8 @@ spec:
               value: "/vault-secrets/vault-token"
             - name: ACCOUNT_NOTIFICATION_DEVICES_ENABLED
               value: "true"
+            - name: SIGNAL_RESULT_ACTIONS_PREVIEW_ORIGIN
+              value: "https://research-preview.suncoast.systems"
             - name: COMMUNITY_ACTIVITY_ADMIN_EMAIL
               value: "administrator@suncoast.systems"
             - name: COMMUNITY_ACTIVITY_PRODUCTION_SITE_ENABLED
