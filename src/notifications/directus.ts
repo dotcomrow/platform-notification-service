@@ -829,6 +829,11 @@ async function listActiveBrowserSubscriptionsForFilter(
     : records;
 }
 
+export async function accountAllowsNativePush(email: string): Promise<boolean> {
+  const candidates = await listActiveBrowserSubscriptionsForFilter("user_email", email);
+  return persistedBrowserPushDeviceTarget(candidates) === "all_devices";
+}
+
 async function resolveBrowserPushRecipient(
   input: NotificationRequestInput,
   recipient: NotificationRecipientHint,

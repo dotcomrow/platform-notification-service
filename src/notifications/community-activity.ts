@@ -8,6 +8,7 @@ const activityEvent = z.object({
   topic_id: numericId,
   post_number: numericId,
   release_channel: z.enum(["preview", "production", "unclassified"]),
+  signal_feedback_channel: z.enum(["preview", "production"]).optional(),
 }).strict();
 
 export function communityActivityNotification(
