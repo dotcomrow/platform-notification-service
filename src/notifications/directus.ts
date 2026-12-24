@@ -1,3 +1,4 @@
+import { signalFeedbackReplyEvent } from "./signal-feedback-reply.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { config } from "../config.js";
 import { DirectusItemResponse, DirectusListResponse, directusJson, queryString } from "../lib/directus.js";
@@ -937,17 +938,18 @@ async function resolveBrowserPushRecipients(
   if (!input.channels.includes("browser_push") && !input.recipients.some((recipient) => recipient.channels?.includes("browser_push"))) {
     return input;
   }
-  const allowedOrigins = resolveBrowserPushAllowedOrigins(
-    [context.app?.production_url, context.app?.preview_url],
-    [
-      input.data.sent_from_url,
-      input.message?.data?.sent_from_url,
-      input.parameters.sent_from_url,
-      input.metadata.sent_from_url,
-    ],
-  );
+  const signalFeedbackReply = input.source === "signal" && input.event_key === signalFeedbackReplyEvent;
+  const allowedOrigins = signalFeedbackReply
+    ? resolveBrowserPushAllowedOrigins([], [input.metadata.sent_from_url])
+    : resolveBrowserPushAllowedOrigins(
+      [context.app?.production_url, context.app?.preview_url],
+      [input.data.sent_from_url, input.message?.data?.sent_from_url, input.parameters.sent_from_url, input.metadata.sent_from_url],
+    );
+  if (signalFeedbackReply && allowedOrigins.length !== 1) {
+    throw new Error("Signal feedback replies require exactly one browser origin");
+  }
   const recipients: NotificationRecipientHint[] = [];
-  const appId = asString(context.app?.id) || asString(input.app_id);
+  const appId = signalFeedbackReply ? "" : asString(context.app?.id) || asString(input.app_id);
   for (const recipient of input.recipients) {
     const channels = recipientChannels(input, recipient) as NotificationChannel[];
     const resolved = await resolveBrowserPushRecipient(input, recipient, allowedOrigins, appId);
