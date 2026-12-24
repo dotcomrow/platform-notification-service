@@ -8,12 +8,15 @@ import type { SignalResultChannel } from "./signal-result-action.js";
 import { parseNotificationRequest } from "./validation.js";
 
 const collection = "/items/platform_native_push_installations";
-const enrollment = z.strictObject({
+const identity = {
   installationId: z.uuid(),
-  firebaseId: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
   verified_email: z.email().max(254),
-});
-const revoke = enrollment.pick({ installationId: true, verified_email: true });
+};
+const enrollment = z.union([
+  z.strictObject({ ...identity, firebaseId: z.string().regex(/^[A-Za-z0-9_-]{22}$/) }),
+  z.strictObject({ ...identity, apnsToken: z.string().regex(/^(?:[a-f0-9]{2}){16,256}$/) }),
+]);
+const revoke = z.strictObject(identity);
 const envelope = z.object({
   spec_version: z.literal("async.request.v1"),
   request_id: z.uuidv4(),
@@ -39,9 +42,9 @@ async function androidOptions(channel: SignalResultChannel) {
   return parsed;
 }
 
-type InstallationOwner = { id: string; owner_id: string; release_channel: string };
+type InstallationOwner = { id: string; owner_id: string; release_channel: string; provider: string };
 async function existingInstallation(id: string) {
-  const query = new URLSearchParams({ "filter[id][_eq]": id, fields: "id,owner_id,release_channel", limit: "1" });
+  const query = new URLSearchParams({ "filter[id][_eq]": id, fields: "id,owner_id,release_channel,provider", limit: "1" });
   const response = await directusJson<DirectusListResponse<InstallationOwner>>(`${collection}?${query}`);
   return response.data?.[0] ?? null;
 }
@@ -56,16 +59,32 @@ async function changeInstallation(channel: SignalResultChannel, owner: string, p
   if (removing) {
     if (previous) {
       await directusJson(`${collection}/${id}`, {
-        method: "PATCH", body: { active: false, firebase_installation_id: null, firebase_id_hash: null },
+        method: "PATCH", body: {
+          active: false, firebase_installation_id: null, firebase_id_hash: null,
+          apns_device_token: null, apns_token_hash: null,
+        },
       });
     }
     return { enrolled: false };
   }
-  const firebaseId = enrollment.parse(payload).firebaseId;
+  const registration = enrollment.parse(payload);
+  const provider = "apnsToken" in registration ? "apns" : "fcm";
+  if (previous && previous.provider !== provider) {
+    throw new Error("Installation is unavailable for this notification provider.");
+  }
+  if ("firebaseId" in registration && !await androidOptions(channel)) {
+    throw new Error("Android push is unavailable in this channel.");
+  }
+  const credentials = "apnsToken" in registration ? {
+    apns_device_token: registration.apnsToken,
+    apns_token_hash: createHash("sha256").update(registration.apnsToken).digest("hex"),
+  } : {
+    firebase_installation_id: registration.firebaseId,
+    firebase_id_hash: createHash("sha256").update(registration.firebaseId).digest("hex"),
+  };
   const properties = {
-    provider: "fcm", verified_email: value.verified_email.toLowerCase(), active: true,
-    firebase_installation_id: firebaseId, firebase_id_hash: createHash("sha256").update(firebaseId).digest("hex"),
-    last_seen_at: new Date().toISOString(),
+    provider, verified_email: value.verified_email.toLowerCase(), active: true,
+    ...credentials, last_seen_at: new Date().toISOString(),
   };
   if (previous) {
     await directusJson(`${collection}/${id}`, { method: "PATCH", body: properties });
@@ -96,9 +115,6 @@ export async function nativeDeviceResponse(event: unknown, channel: SignalResult
       const options = await androidOptions(channel);
       return { ...response, status: "succeeded", response_payload: { available: Boolean(options), options } };
     }
-    if (operation === "register" && !await androidOptions(channel)) {
-      throw new Error("Android push is unavailable in this channel.");
-    }
     return {
       ...response, status: "succeeded",
       response_payload: await changeInstallation(channel, request.client_id, request.payload, operation === "revoke"),
@@ -117,7 +133,7 @@ export async function watchNativeDevices(channel: SignalResultChannel): Promise<
         if (response) await publishJson(`${prefix}.responses.v1`, String(response.request_id), response);
       }, { fromBeginning: true, skipInvalidJson: true });
     } catch {
-      console.error("[platform-notification-service] Android device enrollment listener will retry", channel);
+      console.error("[platform-notification-service] Native device enrollment listener will retry", channel);
     }
     await new Promise((resolve) => setTimeout(resolve, 30_000));
   }
@@ -155,19 +171,20 @@ export async function signalNativeFeedbackNotification(event: unknown, email: st
     "filter[release_channel][_eq]": action.channel,
     "filter[active][_eq]": "true",
     "filter[last_seen_at][_gt]": new Date(clock - 30 * 86400_000).toISOString(),
-    "fields": "id",
+    "fields": "id,provider",
     "limit": "50",
   });
-  const result = await directusJson<DirectusListResponse<{ id: string }>>(`${collection}?${query}`);
-  const ids = result.data?.map(({ id }) => id) ?? [];
-  if (ids.length === 0) return null;
+  const result = await directusJson<DirectusListResponse<{ id: string; provider: string }>>(`${collection}?${query}`);
+  const devices = result.data ?? [];
+  if (devices.length === 0) return null;
   return parseNotificationRequest({
     event_key: "signal.feedback.staff-alert",
     source: "discourse",
     channels: ["mobile_push"],
-    recipients: ids.map((id) => ({
+    recipients: devices.map(({ id, provider }) => ({
       type: "user", id, data: {
         native_installation_id: id,
+        native_push_provider: provider,
         release_channel: action.channel,
         signal_feedback: { kind: "signal_feedback", request_id: action.actionId, topic_id: action.topicId, release_channel: action.channel },
       },
