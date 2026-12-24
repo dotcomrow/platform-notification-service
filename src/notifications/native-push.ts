@@ -17,7 +17,7 @@ const revoke = enrollment.pick({ installationId: true, verified_email: true });
 const envelope = z.object({
   spec_version: z.literal("async.request.v1"),
   request_id: z.uuidv4(),
-  client_id: z.string().regex(/^google:[A-Za-z0-9_-]{1,128}$/),
+  client_id: z.string().regex(/^(?:google:[A-Za-z0-9_-]{1,128}|github:[0-9]{1,128})$/),
   route: z.object({ handler: z.string(), operation: z.enum(["configure", "register", "revoke"]) }),
   options: z.object({ reply_topic: z.string(), expires_at: z.iso.datetime({ offset: true }) }),
   payload: z.unknown(),

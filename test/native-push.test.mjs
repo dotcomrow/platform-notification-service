@@ -28,6 +28,15 @@ test("enrollment consumer rejects a mismatched topic, identity, operation, or ex
   };
   assert.equal(await nativeDeviceResponse(request, "production"), null);
   assert.equal(await nativeDeviceResponse({ ...request, client_id: "account:staff-user" }, "preview"), null);
+  const linkedStaff = await nativeDeviceResponse({
+    ...request,
+    client_id: "github:12345",
+    route: { ...request.route, operation: "revoke" },
+  }, "preview");
+  // The signed-in staff identity reaches payload validation (the fixture has
+  // no installation ID), instead of being discarded as an invalid envelope.
+  assert.equal(linkedStaff?.client_id, "github:12345");
+  assert.equal(linkedStaff?.error_payload.code, "NATIVE_PUSH_ENROLLMENT_UNAVAILABLE");
   assert.equal(await nativeDeviceResponse({ ...request, route: { ...request.route, operation: "arbitrary" } }, "preview"), null);
   assert.equal(await nativeDeviceResponse({
     ...request, options: { ...request.options, expires_at: "2000-01-01T00:00:00Z" },
