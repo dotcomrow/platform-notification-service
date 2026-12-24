@@ -95,6 +95,9 @@ spec:
                 capabilities = ["create", "read", "update"]
               }
 
+              path "secret/data/platform-notification-fcm-preview-android-options" { capabilities = ["read"] }
+              path "secret/data/platform-notification-fcm-production-android-options" { capabilities = ["read"] }
+
               path "secret/data/platform-notification/browser-push/vapid" {
                 capabilities = ["read"]
               }

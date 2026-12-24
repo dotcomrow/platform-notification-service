@@ -1,3 +1,5 @@
+import { feedbackAction, signalNativeFeedbackNotification, watchNativeDevices } from "./notifications/native-push.js";
+import { accountAllowsNativePush } from "./notifications/directus.js";
 import { signalFeedbackReplyNotification } from "./notifications/signal-feedback-reply.js";
 import { signalResultNotification, type SignalResultChannel } from "./notifications/signal-result-action.js";
 import { communityActivityNotification } from "./notifications/community-activity.js";
@@ -156,6 +158,10 @@ async function runEmailValidationEventListener(): Promise<void> {
 
 void runEmailValidationEventListener();
 void watchAccountNotificationDevices();
+if (config.kafkaEnabled) {
+  void watchNativeDevices("preview");
+  void watchNativeDevices("production");
+}
 
 async function runCommunityActivityListener(): Promise<void> {
   if (!config.kafkaEnabled || !config.communityActivityAdminEmail) return;
@@ -177,7 +183,17 @@ async function runCommunityActivityListener(): Promise<void> {
             console.warn("[platform-notification-service] discarded invalid Community activity event");
             return;
           }
-          await queueNotificationInput(input);
+          if (feedbackAction(event)) {
+            const email = config.communityActivityAdminEmail;
+            const native = await signalNativeFeedbackNotification(event, email, await accountAllowsNativePush(email));
+            if (native) await queueNotificationInput(native, true);
+          }
+          try {
+            await queueNotificationInput(input);
+          } catch (error) {
+            // A missing browser should not block an already queued native delivery.
+            if (!feedbackAction(event) || (error as { status?: number } | null)?.status !== 404) throw error;
+          }
         },
         { fromBeginning: true, skipInvalidJson: true }
       );
