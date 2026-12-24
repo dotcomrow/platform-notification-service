@@ -1,3 +1,4 @@
+import { signalFeedbackReplyNotification } from "./notifications/signal-feedback-reply.js";
 import { signalResultNotification, type SignalResultChannel } from "./notifications/signal-result-action.js";
 import { communityActivityNotification } from "./notifications/community-activity.js";
 import express, { NextFunction, Request, Response } from "express";
@@ -219,6 +220,35 @@ async function runSignalResultListener(channel: SignalResultChannel, origin: str
     }
   }
 }
+async function runSignalFeedbackReplyListener(channel: SignalResultChannel, origin: string): Promise<void> {
+  if (!config.kafkaEnabled || !config.notificationSchedulerEnabled) return;
+  while (true) {
+    try {
+      await runJsonConsumer(
+        `signal.${channel}.feedback.reply-notifications.v1`,
+        `platform-notification-signal-${channel}-feedback-reply-v1`,
+        async (event) => {
+          const input = signalFeedbackReplyNotification(event, channel, origin);
+          if (!input) return;
+          try {
+            await queueNotificationInput(input, true);
+          } catch (error) {
+            if ((error as { status?: number } | null)?.status === 404) {
+              console.warn("[platform-notification-service] Signal feedback reply has no eligible browser in its release channel");
+              return;
+            }
+            throw new Error("Signal feedback reply notification could not be queued");
+          }
+        },
+        { fromBeginning: true, skipInvalidJson: true }
+      );
+    } catch {
+      console.error("[platform-notification-service] Signal feedback reply consumer will retry");
+      await wait(30_000);
+    }
+  }
+}
+
 const signalResultOrigins = [
   ["preview", process.env.SIGNAL_RESULT_ACTIONS_PREVIEW_ORIGIN],
   ["production", process.env.SIGNAL_RESULT_ACTIONS_PRODUCTION_ORIGIN],
@@ -229,6 +259,7 @@ for (const [channel, origin] of signalResultOrigins) {
     const matches = signalResultOrigins.filter(([, value]) => value && URL.parse(value)?.origin === parsed?.origin);
     if (parsed?.protocol === "https:" && matches.length === 1) {
       void runSignalResultListener(channel, parsed.origin);
+      void runSignalFeedbackReplyListener(channel, parsed.origin);
     } else {
       console.error("[platform-notification-service] Signal Result actions requires a distinct HTTPS origin", channel);
     }
