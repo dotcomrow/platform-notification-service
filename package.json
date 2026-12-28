@@ -1,6 +1,7 @@
 {
   "name": "platform-notification-service",
   "version": "1.0.0",
+  "license": "AGPL-3.0-only",
   "description": "Internal notification request API for the platform communication pipeline",
   "type": "module",
   "scripts": {
