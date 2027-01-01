@@ -19,6 +19,7 @@ import { vaultValue } from "./lib/vault.js";
 import { openApiSpec } from "./openapi.js";
 import { crmVerificationEmailInput, crmVerificationRequested } from "./notifications/crm-verification-email.js";
 import { signalPreviewEmailInput, signalPreviewEmailPaths } from "./notifications/signal-preview-email.js";
+import { signalProductionWelcomeInput } from "./notifications/signal-production-welcome.js";
 import {
   cleanupBrowserPushSubscriptions,
   applyEmailValidationEvent,
@@ -1303,13 +1304,13 @@ app.listen(config.port, () => {
   scheduleNotificationDispatcher();
 });
 
-if (config.signalPreviewOnboardingEnabled) {
-  // This listener is reached only through the Linkerd policy for Billing preview.
-  const billingPreview = express();
-  billingPreview.use(express.json({ limit: "2kb" }));
-  for (const kind of signalPreviewEmailPaths) {
-    billingPreview.post(`/v1/signal/preview/${kind}`, async (req, res) => {
-      const input = signalPreviewEmailInput(kind, req.body);
+function listenForBillingEmail(port: number, handlers: Record<string, (body: unknown) => ReturnType<typeof signalPreviewEmailInput>>) {
+  const billing = express();
+  billing.disable("x-powered-by");
+  billing.use(express.json({ limit: "2kb" }));
+  for (const [path, parse] of Object.entries(handlers)) {
+    billing.post(path, async (req, res) => {
+      const input = parse(req.body);
       if (!config.notificationSchedulerEnabled) {
         res.status(503).json({ ok: false });
         return;
@@ -1328,12 +1329,20 @@ if (config.signalPreviewOnboardingEnabled) {
       );
     });
   }
-  billingPreview.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  billing.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const status = error instanceof ZodError ? 422
       : [400, 413, 415].includes(Number((error as { status?: number })?.status))
         ? Number((error as { status?: number }).status) : 503;
-    if (status === 503) console.error("[platform-notification-service] Signal preview email intake unavailable.");
+    if (status === 503) console.error("[platform-notification-service] billing email intake unavailable.");
     res.status(status).json({ ok: false });
   });
-  billingPreview.listen(8082);
+  billing.listen(port);
+}
+
+if (config.signalPreviewOnboardingEnabled) {
+  listenForBillingEmail(8082, Object.fromEntries(signalPreviewEmailPaths.map(kind =>
+    [`/v1/signal/preview/${kind}`, (body: unknown) => signalPreviewEmailInput(kind, body)])));
+}
+if (config.signalProductionOnboardingEnabled) {
+  listenForBillingEmail(8084, { "/v1/signal/production/onboarding": signalProductionWelcomeInput });
 }
